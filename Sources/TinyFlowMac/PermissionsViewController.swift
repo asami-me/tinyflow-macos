@@ -14,6 +14,9 @@ final class PermissionsViewController: SectionViewController {
     private let axBadge = TFStepBadge()
     private let axStatus = UI.note("")
     private let axButton = TFPillButton("Allow", style: .primary, height: 30, horizontalPadding: 14)
+    private var pollTimer: Timer?
+    private var lastMicGranted = false
+    private var lastAxGranted = false
 
     override func buildUI() {
         let (scroll, stack) = UI.scrollableStackView(spacing: 14)
@@ -52,7 +55,7 @@ final class PermissionsViewController: SectionViewController {
             badge: axBadge,
             title: "Accessibility",
             statusLabel: axStatus,
-            detail: "Inserts dictated text into the focused field (and sends ⌘V fallback for web/Electron editors). TinyFlow checks only role/editability, never reads surrounding text, and skips secure password fields.",
+            detail: "Inserts dictated text into the focused field (and sends ⌘V fallback for web/Electron editors). TinyFlow checks only role/editability, never reads surrounding text, and skips secure password fields. If an older TinyFlow entry is already listed, remove it (−) and add TinyFlow from Applications (+).",
             primaryButton: axButton,
             settingsButton: axSettings
         ), to: inner)
@@ -92,9 +95,49 @@ final class PermissionsViewController: SectionViewController {
         return block
     }
 
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        reload()
+        updatePolling()
+    }
+
+    override func viewDidDisappear() {
+        super.viewDidDisappear()
+        stopPolling()
+    }
+
+    private func updatePolling() {
+        if MicrophonePermission.isAuthorized && AccessibilityPermission.isGranted {
+            stopPolling()
+            return
+        }
+        guard pollTimer == nil, view.window != nil else { return }
+        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.pollPermissions() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        pollTimer = timer
+    }
+
+    private func stopPolling() {
+        pollTimer?.invalidate()
+        pollTimer = nil
+    }
+
+    private func pollPermissions() {
+        let mic = MicrophonePermission.isAuthorized
+        let ax = AccessibilityPermission.isGranted
+        if mic != lastMicGranted || ax != lastAxGranted {
+            reload()
+            model.notify()
+        }
+        if mic && ax { stopPolling() }
+    }
+
     override func reload() {
         let micStatusValue = MicrophonePermission.status
         let micGranted = micStatusValue == .authorized
+        lastMicGranted = micGranted
         micBadge.granted = micGranted
         micStatus.stringValue = "Status: \(MicrophonePermission.statusText)"
         switch micStatusValue {
@@ -117,11 +160,13 @@ final class PermissionsViewController: SectionViewController {
         }
 
         let axGranted = AccessibilityPermission.isGranted
+        lastAxGranted = axGranted
         axBadge.granted = axGranted
         axStatus.stringValue = "Status: \(AccessibilityPermission.statusText)"
         axButton.title = axGranted ? "Granted" : "Allow Accessibility"
         axButton.style = axGranted ? .outline : .primary
         axButton.isEnabled = !axGranted
+        updatePolling()
     }
 
     @objc private func microphoneAction() {
@@ -148,7 +193,10 @@ final class PermissionsViewController: SectionViewController {
     }
 
     @objc private func accessibilityAction() {
+        // Trigger TCC registration if possible, and always open the Accessibility pane because
+        // macOS silently suppresses repeat prompts once recently denied or upgraded ad-hoc.
         AccessibilityPermission.requestPrompt()
+        AccessibilityPermission.openSettings()
         reload()
     }
 
