@@ -1,6 +1,6 @@
-# Project State, M0–M3 Results & Build Log
+# Project State, M0–M4 Results & Build Log
 
-Last updated: **2026-12-31** — M3 insertion guards & post-processing complete; M4 hardening & distribution next.
+Last updated: **2026-12-31** — M4 hardening & distribution complete; v0.1.0 DMG packaged, tagged and released (ad-hoc signed, not notarized).
 
 ## Current snapshot
 
@@ -8,14 +8,45 @@ Last updated: **2026-12-31** — M3 insertion guards & post-processing complete;
 | :--- | :--- |
 | Public repo | https://github.com/asami-me/tinyflow-macos |
 | License | GPL-3.0-or-later (fresh Swift/AppKit code; Apache-2.0 TinyASR notices preserved) |
-| Status | **M0 complete · M1 complete · M2 complete · M3 complete · M4 (hardening & distribution) next** |
+| Status | **M0 · M1 · M2 · M3 · M4 complete — v0.1.0 released (ad-hoc signed, not notarized)** |
 | Milestone doc | [PLAN.md](PLAN.md) · [ARCHITECTURE.md](ARCHITECTURE.md) |
 | Toolchain | macOS 27.3.1 (Apple M4, 16 GB), Xcode 26.3.0, Swift 6.2.4, Cargo 1.100.0, Rust target `aarch64-apple-darwin` |
 | Pinned TinyASR | `c2e03f26442ab2e4b9e14c3919a85eede2f86d84` (Apache-2.0, C API version 10) |
 | Pinned models | Hugging Face rev `0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239` |
-| Unit tests | 54 tests in `Tests/TinyFlowCoreTests`, all passing |
-| Local CI | `./scripts/ci.sh` green (TinyASR build, 54 tests, release build, icon, app bundle/sign, `LSUIElement`, microphone usage string, resources, no-network scan) |
+| Unit tests | 63 tests in `Tests/TinyFlowCoreTests`, all passing |
+| Local CI | `./scripts/ci.sh` green (TinyASR build, 63 tests, release build, icon, app bundle/sign, `LSUIElement`, microphone usage string, resources, no-network scan + `otool -L`, DMG packaging check) |
 | App signing | Ad-hoc (`codesign --sign -`); `TINYFLOW_SIGN_IDENTITY` supported for a real identity |
+| Release | `v0.1.0` · `TinyFlow-0.1.0.dmg` 7,833,799 B · SHA-256 `34ba2af463b4771245e3dae281da760ef21ea6caf7ec8ab9412adbc545678ac0` · ad-hoc, **not notarized** (no Developer ID cert) |
+
+## M4 deliverables
+
+- **Web-content / Electron insertion (`AccessibilityInserter.swift`, `AppDelegate.swift`):**
+  `CapturedTarget` adds `isWebContent` detected by walking parent roles to `AXWebArea` (metadata
+  only, never contents); Safari web content and Electron/Chromium targets use clipboard + ⌘V with
+  pasteboard snapshot/restore instead of AX writes (their AX trees report success while ignoring
+  `kAXSelectedTextAttribute`). `focusedElement()` falls back from system-wide focus to the focused
+  application element and `NSWorkspace.frontmostApplication` app-level `AXFocusedUIElement`.
+  `captureTarget(retries: 3)` retries no-focused-element results (120 ms) and sets
+  `AXManualAccessibility`; `AppDelegate` observes `NSWorkspace.didActivateApplicationNotification`
+  (and launch frontmost app) to enable `AXManualAccessibility` for apps bundling Electron/CEF
+  frameworks with delayed retries, so the user's next editor click publishes focused AX.
+- **Crash/edge hardening:** type-checked AX element casts in `focusedElement`/parent walk instead
+  of forced casts; CRLF replacement-rule parsing fixed (`split(whereSeparator: \.isNewline)`);
+  crash loading marker recovery and Reset Speech Engine verified end-to-end; disable during
+  listening cancel; multi-item/custom-type pasteboard restore verified; `NSHumanReadableCopyright`
+  in Info.plist.
+- **Release packaging (`scripts/package-release.sh`, `scripts/ci.sh`, `docs/RELEASE.md`):**
+  compressed HFS+ DMG with `TinyFlow.app`, `/Applications` symlink and `INSTALL.txt`; verifies
+  DMG checksum, mounts read-only and checks codesign/version/symlink/runtime models; writes and
+  verifies `TinyFlow-<version>.dmg.sha256`; optional notarization path using
+  `TINYFLOW_NOTARY_PROFILE` + real `TINYFLOW_SIGN_IDENTITY` (not exercised: no Developer ID here).
+  CI now runs packaging verification. Release artifacts remain git-ignored in `build/dist/`.
+- **Tests:** `HardeningTests` (9 edge tests: CRLF/malformed replacement rules, sequential rules,
+  terminal dot tokens, filler-only/whitespace inputs, very long transcript, Unicode insert buffer,
+  Last dictation expiry boundary, EngineGuard crash-recovery sequence, empty/degenerate placement
+  screens); total **63/63 passing**.
+- **Docs:** `docs/RELEASE.md` install/release guide; README, PLAN, ARCHITECTURE, STATE updated
+  for M4 and v0.1.0; app matrix/profiling/edge evidence recorded below.
 
 ## M3 deliverables
 
@@ -108,6 +139,19 @@ Last updated: **2026-12-31** — M3 insertion guards & post-processing complete;
 
 ## Measurements (Apple M4, arm64, release)
 
+### M4 app/build/release measurements
+
+| Metric | Result |
+| :--- | :--- |
+| App bundle size (`build/TinyFlow.app`, M4) | 10,042,399 B (~9.58 MiB; M3 was 10,034,945 B) |
+| App executable (`TinyFlowMac`, M4) | 2,250,800 B (~2.15 MiB; M3 was 2,243,456 B) |
+| DMG (`build/dist/TinyFlow-0.1.0.dmg`) | 7,833,799 B (~7.47 MiB), compressed HFS+, verified mount/codesign |
+| DMG SHA-256 | `34ba2af463b4771245e3dae281da760ef21ea6caf7ec8ab9412adbc545678ac0` |
+| Idle app with bubble visible, no window, no model loaded | 44,288 KiB RSS, 0.0% CPU sample |
+| 8 consecutive file-feed dictations (same session) | 8/8 inserted; peak RSS 181,280 KiB; end RSS 170,416 KiB (no growth trend); after 3 s idle unload override 165,088 KiB |
+| CPU time over 8 dictations (4.3 s audio + 7 s tail each) | 21.40 s cumulative process CPU (~2.66 s CPU per dictation, including multi-thread TinyASR inference) |
+| Unit tests | 63/63 passing (`swift test`) |
+
 ### M3 app measurements
 
 | Metric | Result |
@@ -161,6 +205,34 @@ Measurement notes: RTF = decode wall seconds ÷ audio seconds from `tinyflow-cli
 model load (chunk=800, beam=4, 4 performance-core threads). RSS is `/usr/bin/time -l` for CLI and
 `ps`/`top` for the app. Packs and test audio are local cache/build only and never committed.
 
+## M4 verification evidence
+
+Automated: **63/63 unit tests** (`swift test`): M0–M3 suites plus `HardeningTests` (9).
+`scripts/ci.sh` green: TinyASR build, tests, release build, bundle/sign/`LSUIElement`/microphone
+checks, resources, no-network source scan + `otool -L`, release packaging check (DMG create,
+verify, read-only mount, codesign, version, models, checksum).
+
+Edge/hardening checks on the built app:
+
+| Scenario | Verified behaviour |
+| :--- | :--- |
+| Crash marker recovery | Created `engine_loading` before launch → launch logs `engine_blocked`; dictation fails with “Speech engine is paused after a crash. Open TinyFlow → Languages & Packs → Reset Speech Engine.”, host untouched; pressing **Reset Speech Engine** cleared both markers, logged `dictation models unloaded` and caption “Speech engine reset: load markers cleared.” |
+| Disable during listening | Tap start with `en.wav`, press status-menu “TinyFlow Enabled” at 1 s → `dictation cancelled`, bubble hidden, `app.enabled=0`; enabling again restored bubble 54×54; host untouched |
+| Multi-item clipboard restore | Pasteboard seeded with 2 items incl. custom types (`org.tinyflow.test` = A1, `org.tinyflow.bin` = 00 01 02 FF); automatic insertion into custom AX fallback host logged `clipboard OK (AX insertion failed; pasted clipboard fallback)`, host received proof phrase; pasteboard dump after showed both items/types/bytes exactly restored |
+| Replacement-rule CRLF parsing | HardeningTests caught that `split(separator: "\n")` did not split Swift CRLF graphemes; fixed with `split(whereSeparator: \.isNewline)`; CRLF/malformed rule tests pass |
+| Release package | `scripts/package-release.sh` produced/verified `TinyFlow-0.1.0.dmg`, mounted read-only and verified codesign/version/symlink/models; `shasum -a 256 -c` OK |
+
+Real-app insertion matrix (built `TinyFlow.app` launched directly, QA `en.wav`, synthetic bubble clicks; clipboard seeded with `KEEP-ME` where noted):
+
+| App / target | Result |
+| :--- | :--- |
+| TextEdit (native AppKit `NSTextView`) | `target captured role=AXTextArea frame=309,135,656x384`; `inserted via accessibility text(chars=70)`; AX value read back full 70-char English transcript |
+| Safari (local HTML textarea, new instance) | First click after retry: `captured ... web=true`; `inserted via clipboard text(chars=70)`; page title updated to `VAL:[The quick brown fox … beautiful day.]`; clipboard restored `KEEP-ME` |
+| Obsidian 1.16.2 (Electron; temp vault/profile) | Activation observer enabled Electron AX before field click; first click captured `role=AXTextArea frame=1144,410,616x614 web=true`; `inserted via clipboard text(chars=70)`; note editor showed 14 words/70 chars and `note.md` saved the full sentence; clipboard restored `KEEP-ME` |
+| Terminal.app (new instance running `cat > /tmp/tf_terminal_out.txt`) | Auto-detected `terminal=true`; processed 69 chars (lowercase, trailing period dropped); `inserted via clipboard`; terminal showed text and file confirmed `the quick brown fox jumps over the lazy dog, today is a beautiful day` (69 chars) |
+| VS Code / Termius | Not installed on this machine — not tested; documented as open matrix items |
+| Custom AX fallback host (previous M0–M3 proof) | Still uses clipboard fallback with pasteboard restore; secure/non-editable targets still fail closed |
+
 ## M3 verification evidence
 
 Automated: **54/54 unit tests** (`swift test`): existing M0–M2 suites plus `UtteranceTests` (18:
@@ -195,6 +267,29 @@ synthetic mouse/keyboard events and checked through host JSON/AX/pasteboard/logs
 | Recording cap | `TINYFLOW_MAX_RECORDING_SECONDS=2` with `en.wav` → `recording limit reached`, `processed text(chars=37)`, `recording limit: saved 37 chars to Last dictation`; host untouched; Copy Last Dictation clipboard `[The quick brown fox jumps over the...]` |
 | Bubble drag & persistence | Dragged idle bubble (2482,1295) → (2281,1196); saved `bubble.x=2281 bubble.y=190`; relaunch restored exact bounds (2281,1196) |
 | Offline / CI | `scripts/ci.sh` green: 54 tests, no-network source scan + `otool -L` framework check, bundle/sign checks |
+
+## Bugs found and fixed during M4
+
+- **Silent AX write success in Safari/Electron:** `AXUIElementSetAttributeValue(kAXSelectedTextAttribute)`
+  returned `.success` in Safari and Obsidian while no text appeared (textarea/title/note unchanged).
+  Fixed by detecting web content via `AXWebArea` parent role chain (`isWebContent`) and preferring
+  clipboard + ⌘V paste (pasteboard snapshot/restore) for those targets; verified Safari page title
+  and Obsidian note content/save.
+- **Lazy browser AX focus:** first dictation click after focusing Safari returned `no focused
+  accessibility element`; next click succeeded after the first AX query warmed the browser.
+  Added `focusedElement()` app-level/`NSWorkspace` fallback and `captureTarget(retries: 3)` with
+  120 ms delay + `AXManualAccessibility`; Safari now starts on the first bubble click.
+- **Electron accessibility not exposed on first focus:** fresh Obsidian returned no focused AX
+  element even after retries until `AXManualAccessibility` was set before a field click; setting it
+  at activation initially failed `-25204` while the app was still starting. Fixed with `NSWorkspace`
+  `didActivateApplicationNotification` observer + launch preparation for Electron/CEF bundles and
+  delayed retries (350/800/1600 ms); fresh Obsidian captured on first field click.
+- **CRLF replacement rules:** Swift treats `\r\n` as one grapheme, so `split(separator: "\n")`
+  left CRLF lines joined and parsed fewer rules; fixed with `split(whereSeparator: \.isNewline)`.
+- **Forced AX cast:** `value as! AXUIElement` in `focusedElement()` replaced with CF type-ID check
+  + `unsafeDowncast`; parent/application lookups also type-checked.
+- **No-network CI guard caught source comment:** `WebKit` in comments triggered the source scan;
+  comments reworded (no code/API change), scan clean.
 
 ## Bugs found and fixed during M3
 
@@ -266,42 +361,44 @@ driven by synthetic mouse/keyboard events and checked through host JSON/AX/paste
 - **LID failure fallback:** falls back to latest/fixed ready language consistently with the Android
   spec; caption transient timer added to common run loop mode.
 
-## Known limitations / notes (as of M3)
+## Known limitations / notes (as of M4 / v0.1.0)
 
-- **Manual app matrix is still small.** Insertion was verified against native `NSTextField` /
-  `NSTextView`, a secure field and a custom AX view; Electron/VS Code, Termius and Safari were not
-  tested yet. Custom editors that claim a text role but report `AXSelectedText` non-settable use
-  the clipboard + ⌘V fallback; if an app rejects/ignores the paste too, the transcript is in Last
-  dictation.
-- **Target guard trade-offs:** identity uses pid, role/subrole, editability, `AXIdentifier` and
-  on-screen frame. Moving/resizing the window or losing focus while listening cancels fail-closed.
-  The 1.2 s finalization retry path for a transient “no focused element” is implemented and the
-  rejection path is verified end-to-end, but the transient-recovery branch was not separately
-  exercised against a host that returns `.noFocusedElement` briefly.
-- **Command ASR jitter:** short `say`-generated command fixtures sometimes decode empty/flaky
-  depending on padding/voice rate; 0.3 s leading silence + tail and `back space` alias address the
-  observed cases. Other command aliases match Android's literal list; there is no fuzzy matching.
-- **Command scope:** delete-that, delete-word and backspace only touch TinyFlow-inserted text;
-  clear-all, select-all, copy, cut and paste act on the field as spoken (matching Android). A
-  secure/non-editable/changed target is still rejected before command execution.
-- **Recording cap and terminal detection:** cap is fixed at 5 minutes (QA override only); terminal
-  detection covers the listed terminal bundle IDs, so unknown terminal forks need **Terminal mode
-  everywhere**.
+- **Distribution:** `v0.1.0` is ad-hoc signed and **not notarized** (machine has only Apple
+  Development and self-sign identities). Gatekeeper requires one-time right-click Open. The
+  Developer ID/notarization path in `scripts/package-release.sh` is implemented but unexercised.
+- **App matrix:** TextEdit, Safari, Obsidian (Electron) and Terminal.app verified in M4; VS Code,
+  Termius and other Electron/terminal forks were not installed and remain untested. Web content
+  (Safari/Electron) uses clipboard paste, not AX writes. Electron apps already focused before
+  TinyFlow started may need one field click before their first dictation so AX focus is published.
+- **Target guard trade-offs:** identity uses pid, role/subrole, editability, `AXIdentifier`,
+  on-screen frame and web flag; moving/resizing the window or losing focus while listening cancels
+  fail-closed. Finalization retry for transient “no focused element” (1.2 s / 80 ms) is implemented
+  and the rejection path is verified; the transient-recovery branch was not separately exercised.
+- **Command scope/ASR jitter:** delete-that/delete-word/backspace only touch TinyFlow-inserted text;
+  clear-all/select-all/copy/cut/paste act on the field as spoken. Short `say` command fixtures can
+  decode empty depending on padding/rate; 0.3 s leading silence + tail and `back space` alias cover
+  observed cases; no fuzzy command matching.
+- **Recording cap/terminal detection:** cap fixed at 5 minutes (QA override only); terminal
+  detection covers known bundle IDs (unknown forks need **Terminal mode everywhere**).
 - **Last dictation:** memory-only 2 minutes, cleared on new dictation; intentionally not cleared on
-  app switch so a transcript rejected by a secure field remains copyable from the menu after
-  switching apps.
-- **Placement:** multi-display/full-screen clamping math is covered by unit tests, and drag/relaunch
-  persistence was verified; physical multi-monitor/full-screen placement was still only exercised
-  on the single-display test setup.
-- **M2 residuals:** realtime audio converter does small allocations / `Array.removeFirst` on
-  residual chunks (~2.2% CPU sample); idle unload frees models but native allocator retains RSS
-  (172,320 → 170,080 KiB observed); context biasing is wired/logged but no accuracy evaluation
-  with custom vocabulary; hotkey is fixed at `⌃⌥Space` (rebinding UI and keyboard event-tap
-  hold-to-talk with Input Monitoring deferred); auto language is chosen once at utterance start;
-  ad-hoc bundle lacks TCC grants in automated `open`-launched runs.
+  app switch so secure-rejected text remains copyable after focus moves.
+- **Placement:** multi-display/full-screen clamping math covered by unit tests; physical
+  verification only on the single-display test Mac.
+- **M2 residuals:** realtime audio converter small allocations / `Array.removeFirst` residual
+  (~2.2% CPU sample in M2); idle unload frees TinyASR/TinyLID but native allocator retains RSS
+  (165–170 MiB observed); context biasing wired/logged but no custom-vocabulary accuracy eval;
+  hotkey fixed at `⌃⌥Space` (no rebinding UI; keyboard hold-to-talk event tap deferred);
+  auto language chosen once at utterance start; ad-hoc bundle lacks TCC grants in automated
+  `open`-launched runs (direct-launched QA inherited Terminal's permissions).
 
-## Next: M4 — Hardening & distribution
+## Release status & next steps
 
-From PLAN.md: crash/edge-case checks, memory/CPU profiling, local CI green; manual insertion app
-matrix (native AppKit, Electron/VS Code, Termius, Safari); README/install docs; sign/notarize if
-Developer ID available; DMG + SHA-256; tag/release. Do not commit build artifacts.
+- `v0.1.0` tagged and released with `TinyFlow-0.1.0.dmg` + `TinyFlow-0.1.0.dmg.sha256`; install
+  and verification instructions are in [RELEASE.md](RELEASE.md). Build artifacts stay git-ignored
+  under `build/dist/` and are never committed.
+- When an Apple Developer ID Application certificate/keychain profile is available, run the
+  documented `TINYFLOW_SIGN_IDENTITY` + `TINYFLOW_NOTARY_PROFILE` packaging path to produce a
+  notarized DMG.
+- Post-release: collect feedback on untested editors (VS Code, Termius, other terminals), consider
+  hotkey rebinding / event-tap hold-to-talk, optional multi-display verification on a multi-monitor
+  host, and a lock-free realtime converter if profiling shows need.

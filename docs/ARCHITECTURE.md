@@ -18,10 +18,10 @@ These are deliberate constraints. Preserve them when fixing bugs or adding featu
 - **Audio stays in memory.** 16 kHz mono float/PCM16 audio is held only for the active utterance
   and discarded after decoding/cancel. No recordings are written to disk.
 - **Never read editor contents.** Insertion inspects only the focused element's role/subrole,
-  editability and identity metadata (`AXIdentifier`, pid, on-screen frame), then writes
-  `kAXSelectedTextAttribute`. It never reads `kAXValueAttribute`, selected text or surrounding
-  text. Spacing/delete-that/delete-word/backspace tracking uses only text TinyFlow itself
-  inserted.
+  editability, parent-role chain (to detect `AXWebArea`) and identity metadata (`AXIdentifier`,
+  pid, on-screen frame), then writes `kAXSelectedTextAttribute` or falls back to clipboard paste.
+  It never reads `kAXValueAttribute`, selected text or surrounding text. Spacing/delete-that/
+  delete-word/backspace tracking uses only text TinyFlow itself inserted.
 - **Fail closed.** Secure fields always win over editability and are rejected before any AX write
   or clipboard paste. Unrecognised/non-editable focused elements are rejected. Focus/editor changes
   while dictating cancel rather than inserting into the wrong place. An AX failure falls back to
@@ -57,7 +57,7 @@ Sources/TinyFlowMac/     AppKit LSUIElement shell: status item/menu, settings wi
 Sources/tinyflow-cli/    Offline developer CLI: info, import-pack, decode, lid, hold
 Tests/TinyFlowCoreTests/ Unit tests for parser, catalog/pack verification, audio, insertion
                          policy, preferences/auto-detect, Last dictation, EngineGuard, LiveCaption,
-                         Utterance/InsertedBuffer/BubblePlacement
+                         Utterance/InsertedBuffer/BubblePlacement, Hardening edge cases
 ```
 
 `TinyFlowCore` stays independent of AppKit and of the native engine where possible; `TinyFlowASR`
@@ -131,25 +131,40 @@ reads `AXValue`, selected text or surrounding content.
 
 **Single-use target guard:** when dictation starts, `captureTarget()` snapshots the focused editable
 target into `CapturedTarget` (element, pid, bundle ID, role/subrole/editability, identifier,
-frame). `TargetSession` stores it; a 0.12 s main-run-loop monitor re-reads the focused target
+frame, `isWebContent`). `TargetSession` stores it; a 0.12 s main-run-loop monitor re-reads the focused target
 while listening and aborts (cancels dictation, clears tracking, caption “Editor changed. Nothing
 inserted.”) on any mismatch or loss. `matches` requires same pid/role/subrole/editability/
-identifier/frame and either `CFEqual` or non-degenerate frame identity — AppKit returns distinct
-AX wrappers for the same `NSTextView` across lookups, so metadata-identical frames are accepted
-while a second field at a different frame is rejected. On finish, finalization re-validates the
-target; if capture reports “no focused element” it retries every 80 ms for up to 1.2 s, while any
-other mismatch/secure/non-editable result rejects immediately. Rejected transcripts are stored in
-memory-only Last dictation; rejected commands are skipped with a caption notice.
+identifier/frame/web flag and either `CFEqual` or non-degenerate frame identity — AppKit returns
+distinct AX wrappers for the same `NSTextView` across lookups, so metadata-identical frames are
+accepted while a second field at a different frame is rejected. On finish, finalization
+re-validates the target; if capture reports “no focused element” it retries every 80 ms for up to
+1.2 s, while any other mismatch/secure/non-editable result rejects immediately. Rejected
+transcripts are stored in memory-only Last dictation; rejected commands are skipped with a caption
+notice.
+
+**Lazy browser/Electron AX (M4):** `focusedElement()` tries system-wide `AXFocusedUIElement`;
+if nil it falls back to the focused application element and then `NSWorkspace.frontmostApplication`
++ application-level `AXFocusedUIElement`. At dictation start `captureTarget(retries: 3)` retries
+no-focused-element results every 120 ms and sets `AXManualAccessibility` on the frontmost app.
+`AppDelegate` observes `NSWorkspace.didActivateApplicationNotification` and, for apps whose bundle
+contains `Electron Framework.framework` / `Chromium Embedded Framework.framework`, sets
+`AXManualAccessibility` on activation with short delayed retries so the user's next click into an
+editor publishes a focused AX element. This is local AX metadata only; no editor contents are
+read.
 
 **AX write + fallback:** auto mode first checks
 `AXUIElementIsAttributeSettable(element, kAXSelectedTextAttribute)` and only then calls
 `AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute, text)`. Requiring settability
 avoids custom AX elements that claim a text role, silently ignore writes and still return
-success. If AX is unavailable/not settable/fails on a verified editable target, `Inserter` falls
-back to `ClipboardInserter`: snapshot all pasteboard items/types, place text as a transient
-pasteboard item, post ⌘V via `CGEvent`, wait ~180 ms, then restore the original pasteboard.
-Clipboard-only mode remains available for proof/testing. Secure fields never reach either path;
-rejections return an explicit reason and save real dictation text to Last dictation.
+success. In addition, targets whose parent chain includes `AXWebArea` (Safari web content,
+Electron/Chromium editors such as Obsidian) are flagged `isWebContent` and go straight to
+clipboard paste, because those AX trees also report write success while ignoring the text (M4
+matrix finding). Any other unavailable/not-settable/failed AX write on a verified editable target
+falls back to `ClipboardInserter`: snapshot all pasteboard items/types, place text as a transient
+pasteboard item, post ⌘V via `CGEvent`, wait ~180 ms, then restore the original pasteboard
+(multi-item/custom-type restore verified). Clipboard-only mode remains available for proof/testing.
+Secure fields never reach either path; rejections return an explicit reason and save real dictation
+text to Last dictation.
 
 ## Post-processing and commands (M3 implemented)
 
@@ -268,8 +283,9 @@ tracker accordingly. All command execution still requires the validated single-u
 ## Shell, models UI and preferences (M1 implemented)
 
 - **App bundle:** `LSUIElement=true`, `NSMicrophoneUsageDescription`, generated `TinyFlow.icns`,
-  bundled verified runtime models and third-party notices; ad-hoc signed by default with
-  `TINYFLOW_SIGN_IDENTITY` support. No network framework or URL literals in app targets.
+  bundled verified runtime models and third-party notices, `CFBundleShortVersionString` `0.1.0`,
+  `NSHumanReadableCopyright`; ad-hoc signed by default with `TINYFLOW_SIGN_IDENTITY` support. No
+  network framework or URL literals in app targets.
 - **Menu-bar status item:** waveform icon (slashed when disabled), menu with Open TinyFlow…,
   TinyFlow Enabled toggle (persists `app.enabled`), Copy/Dismiss Last Dictation, permissions
   summary + onboarding link, Insertion Test submenu (AX → clipboard fallback / clipboard-only),
@@ -309,7 +325,7 @@ tracker accordingly. All command execution still requires the validated single-u
 - **EngineGuard:** `engine_loading` / `engine_blocked` markers under
   `~/Library/Application Support/TinyFlow/`; pack deletion and Reset Speech Engine clear them.
 
-## UX specs (M2–M3 implemented)
+## UX specs (M2–M4 implemented)
 
 - **Floating bubble (M2 implemented):** non-activating `NSPanel` joining all Spaces/full-screen
   (`canJoinAllSpaces`, `fullScreenAuxiliary`), compact idle button and expanded pill with ✕ /
@@ -334,8 +350,9 @@ tracker accordingly. All command execution still requires the validated single-u
   as spoken. Swift unit tests mirror Android's behavior for these rules.
 - **Lifecycle:** models unload after 5 minutes idle (M2); no audio polling at rest (M2); Last
   dictation expires after 2 minutes and clears on new dictation (M1/M3); 5-minute recording cap
-  saves timed-out transcripts to Last dictation (M3). App-switch clearing is deliberately omitted
-  so rejected text remains recoverable after focus moves.
+  saves timed-out transcripts to Last dictation (M3); crash loading marker at launch becomes
+  blocked until Reset Speech Engine (M1/M4). App-switch clearing is deliberately omitted so
+  rejected text remains recoverable after focus moves.
 
 ## Extension points (not implemented)
 
@@ -351,8 +368,14 @@ real accuracy evidence justifies it.
   generated icon, `build/TinyFlow.app` bundle (Info.plist, verified resources, notices) and code
   signing (ad-hoc by default; `TINYFLOW_SIGN_IDENTITY` for a real identity).
 - `scripts/ci.sh`: local gate — unit tests, release build, bundle/sign checks, LSUIElement check,
-  missing-resource checks, no-network source scan + `otool -L` framework check, sizes/digests.
-- Tests (`Tests/TinyFlowCoreTests`, 54 tests): transcript event parsing/join/UTF-16/eou/replace,
+  missing-resource checks, no-network source scan + `otool -L` framework check, sizes/digests,
+  DMG packaging check via `package-release.sh --no-build`.
+- `scripts/package-release.sh`: builds (or reuses) `TinyFlow.app`, creates compressed DMG with
+  `TinyFlow.app` + `/Applications` symlink + `INSTALL.txt`, verifies DMG checksum, mounts read-only
+  to verify codesign/version/symlink/models, optionally notarizes (when `TINYFLOW_NOTARY_PROFILE`
+  and a real `TINYFLOW_SIGN_IDENTITY` are provided), writes and verifies `.dmg.sha256`. Release
+  artifacts stay git-ignored in `build/dist/`.
+- Tests (`Tests/TinyFlowCoreTests`, 63 tests): transcript event parsing/join/UTF-16/eou/replace,
   full catalog integrity + pinned hashes, pack sidecar/fallback verification, import rejection on
   bad size, runtime verification + installed pack listing/deletion, PCM16/WAV loading, insertion
   policy secure/editable/fallback rules, preferences defaults/selection/auto-detect/reconcile
@@ -361,4 +384,7 @@ real accuracy evidence justifies it.
   UtteranceTests (commands/aliases, replacements literal+regex+escapes+invalid, terminal cleanup,
   terminal bundle IDs, filler EN/AR ambiguity/dotfiles/literal/disabled), InsertedBufferTests
   (track/undo/delete-word/backspace/clear/spacing), BubblePlacementTests (screen selection,
-  bubble clamp, caption flip/clamp across displays).
+  bubble clamp, caption flip/clamp across displays), HardeningTests (CRLF/malformed replacement
+  rules, sequential rules, terminal dot tokens, filler-only/whitespace, very long transcript,
+  Unicode insert buffer, Last dictation boundary, EngineGuard crash markers, degenerate/empty
+  placement screens).

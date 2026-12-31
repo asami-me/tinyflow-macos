@@ -49,4 +49,8 @@ echo "== sizes and digests =="
 ls -lh "$BIN" "$ROOT/.build/release/tinyflow-cli"
 du -sh "$APP"
 shasum -a 256 "$BIN"
+
+echo "== release packaging check =="
+./scripts/package-release.sh --no-build
+
 echo "CI OK"

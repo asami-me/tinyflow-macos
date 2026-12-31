@@ -26,6 +26,8 @@
     <string>public.app-category.productivity</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
+    <key>NSHumanReadableCopyright</key>
+    <string>Copyright © 2026 Ahmed Sami · GPL-3.0-or-later</string>
     <key>LSUIElement</key>
     <true/>
     <key>NSHighResolutionCapable</key>

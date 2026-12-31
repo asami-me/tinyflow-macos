@@ -185,7 +185,7 @@ final class BubbleController: NSObject, DictationControllerDelegate, BubbleViewD
         guard model.preferences.enabled else { return false }
         guard pendingFinalize == nil else { return false }
         guard dictation.preflight() else { return false }
-        switch AccessibilityBridge.captureTarget() {
+        switch AccessibilityBridge.captureTarget(retries: 3) {
         case .failure(let error):
             log("dictation blocked: \(error.description)")
             showTransientMessage(error.userMessage, color: warningColor())

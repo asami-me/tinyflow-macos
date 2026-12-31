@@ -64,6 +64,7 @@ public struct CapturedTarget {
     public let editable: Bool?
     public let identifier: String?
     public let frame: TargetFrame?
+    public let isWebContent: Bool
     public let kind: InsertionTargetKind
 
     public var description: String {
@@ -71,6 +72,7 @@ public struct CapturedTarget {
                      "editable=\(editable.map(String.init) ?? "nil")", "kind=\(kind)"]
         if let identifier, !identifier.isEmpty { parts.append("id=\(identifier)") }
         if let frame { parts.append("frame=\(Int(frame.x)),\(Int(frame.y)),\(Int(frame.width))x\(Int(frame.height))") }
+        if isWebContent { parts.append("web=true") }
         return parts.joined(separator: " ")
     }
 
@@ -81,7 +83,8 @@ public struct CapturedTarget {
               subrole == other.subrole,
               editable == other.editable,
               identifier == other.identifier,
-              frame == other.frame else { return false }
+              frame == other.frame,
+              isWebContent == other.isWebContent else { return false }
         if CFEqual(element, other.element) { return true }
         // AppKit can return distinct AX wrappers for the same NSTextView/text area across lookups;
         // fall back to exact metadata identity (same process, role, identifier and on-screen frame).
@@ -103,16 +106,100 @@ public enum AccessibilityBridge {
         return error == .success ? value : nil
     }
 
+    private static func copyFocusedElement(of element: AXUIElement) -> AXUIElement? {
+        var value: CFTypeRef?
+        let error = AXUIElementCopyAttributeValue(element, kAXFocusedUIElementAttribute as CFString, &value)
+        guard error == .success, let value,
+              CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return unsafeDowncast(value, to: AXUIElement.self)
+    }
+
     public static func focusedElement() -> AXUIElement? {
         let system = AXUIElementCreateSystemWide()
-        var value: CFTypeRef?
-        let error = AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &value)
-        guard error == .success, let value else { return nil }
-        return (value as! AXUIElement)
+        if let focused = copyFocusedElement(of: system) { return focused }
+        // Chromium/Electron apps may expose the focused element only through the application element.
+        var appRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(
+            system, kAXFocusedApplicationAttribute as CFString, &appRef) == .success,
+            let appRef, CFGetTypeID(appRef) == AXUIElementGetTypeID(),
+            let focused = copyFocusedElement(of: unsafeDowncast(appRef, to: AXUIElement.self)) {
+            return focused
+        }
+        if let front = NSWorkspace.shared.frontmostApplication {
+            let app = AXUIElementCreateApplication(front.processIdentifier)
+            if let focused = copyFocusedElement(of: app) { return focused }
+        }
+        return nil
+    }
+
+    /// Whether the element lives inside a web content area (Safari or Electron/Chromium).
+    /// Web AX trees often accept kAXSelectedTextAttribute with .success while ignoring the write,
+    /// so callers use clipboard paste for these targets. Walks parent roles only; reads no content.
+    public static func isWebContent(_ element: AXUIElement) -> Bool {
+        var current: AXUIElement? = element
+        var depth = 0
+        while let node = current, depth < 24 {
+            if let role = copyAttribute(node, kAXRoleAttribute) as? String, role == "AXWebArea" {
+                return true
+            }
+            guard let parentRef = copyAttribute(node, kAXParentAttribute) else { break }
+            guard CFGetTypeID(parentRef) == AXUIElementGetTypeID() else { break }
+            current = unsafeDowncast(parentRef, to: AXUIElement.self)
+            depth += 1
+        }
+        return false
+    }
+
+    public static func isElectron(_ application: NSRunningApplication) -> Bool {
+        guard let url = application.bundleURL else { return false }
+        let frameworks = url.appendingPathComponent("Contents/Frameworks", isDirectory: true)
+        let electron = frameworks.appendingPathComponent("Electron Framework.framework").path
+        let cef = frameworks.appendingPathComponent("Chromium Embedded Framework.framework").path
+        return FileManager.default.fileExists(atPath: electron)
+            || FileManager.default.fileExists(atPath: cef)
+    }
+
+    /// Electron/Chromium apps only expose their web AX tree after AXManualAccessibility is set.
+    /// Called when an Electron app activates (with short retries), before the user clicks into its
+    /// editor, so the next focus event publishes a focused AX element. No editor content is read.
+    public static func enableManualAccessibility(pid: pid_t) {
+        let app = AXUIElementCreateApplication(pid)
+        _ = AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+    }
+
+    /// Ask Chromium/Electron apps to expose their accessibility tree (AXManualAccessibility).
+    private static func requestManualAccessibility() {
+        let system = AXUIElementCreateSystemWide()
+        var appRef: CFTypeRef?
+        var app: AXUIElement?
+        let err = AXUIElementCopyAttributeValue(
+            system, kAXFocusedApplicationAttribute as CFString, &appRef)
+        if err == .success, let appRef, CFGetTypeID(appRef) == AXUIElementGetTypeID() {
+            app = unsafeDowncast(appRef, to: AXUIElement.self)
+        } else if let front = NSWorkspace.shared.frontmostApplication {
+            app = AXUIElementCreateApplication(front.processIdentifier)
+        }
+        guard let app else { return }
+        _ = AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
     }
 
     /// Capture the current focused editable target; fail closed on secure/non-text fields and missing AX trust.
-    public static func captureTarget() -> Result<CapturedTarget, TargetCaptureError> {
+    /// `retries` re-checks briefly when no focused element is reported (browser/Electron lazy AX setup).
+    public static func captureTarget(retries: Int = 0) -> Result<CapturedTarget, TargetCaptureError> {
+        var remaining = max(0, retries)
+        while true {
+            let result = captureTargetOnce()
+            if case .failure(.noFocusedElement) = result, remaining > 0 {
+                remaining -= 1
+                requestManualAccessibility()
+                usleep(120_000)
+                continue
+            }
+            return result
+        }
+    }
+
+    private static func captureTargetOnce() -> Result<CapturedTarget, TargetCaptureError> {
         guard isTrusted(prompt: false) else { return .failure(.accessibilityNotTrusted) }
         guard let element = focusedElement() else { return .failure(.noFocusedElement) }
         var pid: pid_t = 0
@@ -129,10 +216,11 @@ public enum AccessibilityBridge {
         let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
         let identifier = copyAttribute(element, "AXIdentifier") as? String
         let frame = copyFrame(of: element)
+        let web = isWebContent(element)
         return .success(CapturedTarget(
             element: element, pid: pid, bundleIdentifier: bundle,
             role: role, subrole: subrole, editable: editable,
-            identifier: identifier, frame: frame, kind: kind))
+            identifier: identifier, frame: frame, isWebContent: web, kind: kind))
     }
 
     private static func copyFrame(of element: AXUIElement) -> TargetFrame? {
@@ -206,8 +294,9 @@ public enum Inserter {
                 method: nil, rejectedReason: "no focused accessibility element",
                 targetDescription: "none")
         }
+        let web = AccessibilityBridge.isWebContent(target.element)
         return insert(text, element: target.element, kind: target.kind,
-                      description: target.description, mode: mode)
+                      description: target.description, mode: mode, preferClipboard: web)
     }
 
     /// Dictation path: insert into the exact target validated by the single-use target guard.
@@ -216,7 +305,8 @@ public enum Inserter {
             return InsertionOutcome(method: nil, rejectedReason: "empty text", targetDescription: "none")
         }
         return insert(text, element: target.element, kind: target.kind,
-                      description: target.description, mode: mode)
+                      description: target.description, mode: mode,
+                      preferClipboard: target.isWebContent)
     }
 
     private static func insert(
@@ -224,7 +314,8 @@ public enum Inserter {
         element: AXUIElement,
         kind: InsertionTargetKind,
         description: String,
-        mode: Mode
+        mode: Mode,
+        preferClipboard: Bool
     ) -> InsertionOutcome {
         switch kind {
         case .secure:
@@ -237,15 +328,18 @@ public enum Inserter {
                 targetDescription: description)
         case .editable:
             if mode == .automatic {
-                if AccessibilityBridge.setSelectedText(on: element, text: text) {
+                if !preferClipboard, AccessibilityBridge.setSelectedText(on: element, text: text) {
                     return InsertionOutcome(
                         method: .accessibility, rejectedReason: nil, targetDescription: description)
                 }
-                // AX insertion failed on a verified editable field: fall back to clipboard + ⌘V.
+                // AX is unreliable inside web content, or failed on a verified editable field:
+                // fall back to clipboard + ⌘V (pasteboard is snapshotted and restored).
                 if ClipboardInserter.insert(text: text) {
                     return InsertionOutcome(
                         method: .clipboard,
-                        rejectedReason: "AX insertion failed; pasted clipboard fallback",
+                        rejectedReason: preferClipboard
+                            ? "web content: pasted via clipboard"
+                            : "AX insertion failed; pasted clipboard fallback",
                         targetDescription: description)
                 }
                 return InsertionOutcome(

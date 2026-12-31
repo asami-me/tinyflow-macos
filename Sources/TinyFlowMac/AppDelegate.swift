@@ -54,6 +54,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         model.dictationController.log = Self.log
+        if let front = NSWorkspace.shared.frontmostApplication {
+            prepareElectronAccessibility(front)
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(applicationActivated(_:)),
+            name: NSWorkspace.didActivateApplicationNotification, object: nil)
         statusBar = StatusBarController(model: model, openWindow: { [weak self] section in
             self?.showWindow(section)
         }, log: Self.log)
@@ -78,6 +84,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else if !model.preferences.hasOpenedBefore {
             model.preferences.hasOpenedBefore = true
             showWindow(.general)
+        }
+    }
+
+    @objc private func applicationActivated(_ notification: Notification) {
+        if let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
+            prepareElectronAccessibility(app)
+        }
+    }
+
+    private func prepareElectronAccessibility(_ app: NSRunningApplication) {
+        guard AccessibilityBridge.isElectron(app) else { return }
+        let pid = app.processIdentifier
+        AccessibilityBridge.enableManualAccessibility(pid: pid)
+        for delayMilliseconds in [350, 800, 1600] {
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: UInt64(delayMilliseconds) * 1_000_000)
+                AccessibilityBridge.enableManualAccessibility(pid: pid)
+            }
         }
     }
 

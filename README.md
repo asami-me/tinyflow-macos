@@ -9,15 +9,15 @@ GPL Android repo). It reuses only the pinned Apache-2.0 [TinyASR](https://github
 engine, API headers, runtime models and language-pack format; all macOS code is original Swift.
 Licensed **GPL-3.0-or-later**; third-party notices are in [NOTICE](NOTICE).
 
-**Status:** M3 insertion guards & post-processing complete — single-use target guard, fail-closed
-AX insertion with clipboard fallback/restore, replacement rules, terminal cleanup, conservative
-EN/AR filler removal, whole-utterance editing commands with own-text tracking, 5-minute recording
-cap, and multi-display placement math. M4 (hardening & distribution) is next.
+**Status:** M4 hardening & distribution complete — v0.1.0 DMG packaged and verified (ad-hoc signed,
+not notarized). Safari/Electron web targets use clipboard paste with restored pasteboard, Electron
+apps get accessibility enabled on activation, start retries handle lazy browser AX focus, and
+crash/edge/profiling checks passed. See the [release & install guide](docs/RELEASE.md).
 
 **Docs:** [Plan & milestones](docs/PLAN.md) · [Architecture & behaviour spec](docs/ARCHITECTURE.md) ·
-[Project state, measurements & build log](docs/STATE.md)
+[Project state, measurements & build log](docs/STATE.md) · [Release & install](docs/RELEASE.md)
 
-## What works now (M3)
+## What works now (M0–M4)
 
 - **Single-use target guard:** at dictation start TinyFlow snapshots the focused editable target
   (process, role/subrole, editability, `AXIdentifier`, on-screen frame — never its contents). A
@@ -42,6 +42,10 @@ cap, and multi-display placement math. M4 (hardening & distribution) is next.
   Last dictation instead of inserted.
 - **Placement:** bubble/caption clamping math handles multiple displays and visible frames; drag
   position is remembered across launches.
+- **Web content & Electron (M4):** Safari/WebKit-style and Electron/Chromium web editors receive
+  clipboard + ⌘V paste (pasteboard restored) because their AX trees can accept `AXSelectedText`
+  writes with success while ignoring them. Electron apps get `AXManualAccessibility` enabled on
+  activation; short start retries cover lazy browser AX focus.
 - **M2 dictation loop still included:** live microphone capture (48 kHz → 16 kHz) or QA WAV feed,
   streaming TinyASR partials, two-line two-tone live caption, hold/tap/cancel/drag bubble gestures,
   Carbon global hotkey **⌃⌥Space**, TinyLID auto language detection, context biasing, optional 6 s
@@ -60,9 +64,14 @@ verify/stage the small Apache-2.0 runtime models (from a sibling Android checkou
 Hugging Face revision); no language packs or build artifacts are committed.
 
 ```bash
-./scripts/ci.sh                 # build TinyASR, run 54 unit tests, assemble + sign build/TinyFlow.app
+./scripts/ci.sh                 # build TinyASR, run 63 unit tests, assemble + sign build/TinyFlow.app, verify DMG
+./scripts/package-release.sh    # build and package build/dist/TinyFlow-<version>.dmg + SHA-256
 open build/TinyFlow.app         # menu-bar icon (no Dock icon); onboarding window on first run
 ```
+
+Release artifacts are written to the git-ignored `build/dist/` directory. The current `v0.1.0`
+build is ad-hoc signed (Gatekeeper right-click Open on first launch) and not notarized; see
+[docs/RELEASE.md](docs/RELEASE.md) for install, checksum and Developer ID/notarization steps.
 
 Download a language pack in your browser, then import it from **TinyFlow → Languages & Packs**
 (or the CLI below). To try decoding with generated speech:

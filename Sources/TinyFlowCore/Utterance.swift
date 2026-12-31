@@ -40,7 +40,7 @@ public struct ReplacementRule: Equatable, @unchecked Sendable {
     /// One rule per line: `phrase => replacement`, or `re:pattern => replacement` for a regular expression.
     public static func parse(_ text: String) -> [ReplacementRule] {
         var rules: [ReplacementRule] = []
-        for rawLine in text.split(separator: "\n", omittingEmptySubsequences: false) {
+        for rawLine in text.split(whereSeparator: { $0.isNewline }) {
             let line = String(rawLine).trimmingCharacters(in: .whitespacesAndNewlines)
             if line.isEmpty || line.hasPrefix("#") { continue }
             guard let arrow = line.range(of: "=>"), arrow.lowerBound > line.startIndex else { continue }

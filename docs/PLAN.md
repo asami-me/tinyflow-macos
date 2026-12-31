@@ -1,6 +1,6 @@
 # TinyFlow for macOS — Plan & Build Log
 
-Status: **M0, M1, M2 and M3 complete; M4 (hardening & distribution) next.** Android remains the primary product; macOS is a native companion
+Status: **M0, M1, M2, M3 and M4 complete — v0.1.0 packaged (ad-hoc signed, not notarized).** Android remains the primary product; macOS is a native companion
 reusing the same offline TinyASR stack and pack format.
 
 **Ownership & license decision:** this is a **new public repo** (`asami-me/tinyflow-macos`) with
@@ -155,20 +155,39 @@ proof hosts (target change abort, secure start block, secure finalization reject
 dictation, fallback paste, terminal/replacements/fillers, commands, own-text safety, recording
 cap, drag/persist); see STATE.md for evidence and measurements.
 
-### M4 — Hardening & distribution (next)
+### M4 — Hardening & distribution (complete)
 Crash/edge-case checks, memory/CPU profiling, local CI green; manual insertion app matrix
 (native AppKit, Electron/VS Code, Termius, Safari); README/install docs; sign/notarize if
 Developer ID available; DMG + SHA-256; tag/release. Do not commit build artifacts.
 
+Delivered: hard-coded crash marker recovery verified end-to-end; disable-during-listening
+cancel; multi-item/custom-type pasteboard snapshot/restore; safe AX element casts; `focusedElement`
+application fallback + start retries for lazy browser AX; Electron activation preparation
+(`AXManualAccessibility` via `NSWorkspace` activation/launch with delayed retries); web-content
+detection (`AXWebArea` parent chain) with clipboard-paste preference fixing silent Safari/Electron
+AX write success; CRLF replacement-rule parsing fix; `HardeningTests` (9 edge tests, 63 total);
+`package-release.sh` (compressed DMG + verified mount/signature + SHA-256, optional notarization
+path), CI packaging check; `NSHumanReadableCopyright`; `docs/RELEASE.md` install/release guide;
+real app matrix: TextEdit (AX), Safari (clipboard, verified via page title), Obsidian Electron
+(clipboard, saved note verified, clipboard restored), Terminal.app (auto terminal cleanup,
+verified in `cat > file`); VS Code/Termius unavailable on this machine. Profile: 8 consecutive
+dictations no RSS growth trend (peak 181,280 KiB, end 170,416 KiB, after unload 165,088 KiB),
+~2.66 s CPU time per 4.3 s audio; idle 44,288 KiB / 0.0% CPU. Packaged `TinyFlow-0.1.0.dmg`
+(7,833,799 B; SHA-256 `34ba2af4…678ac0`), ad-hoc signed/not notarized because no Developer ID
+certificate is installed; tagged `v0.1.0`. See STATE.md and RELEASE.md.
+
 ## Known risks / open questions
 
-- **Accessibility insertion varies by app** (native AppKit vs Electron/VS Code/Termius/Safari);
-  fallback is clipboard paste. Need a small manual app matrix.
+- **Accessibility insertion varies by app:** native AppKit uses AX; Safari/web content and
+  Electron/Chromium use clipboard paste because their AX trees can report success while ignoring
+  writes. TextEdit, Safari, Obsidian and Terminal.app were verified in M4; VS Code, Termius and
+  other forks remain untested. Electron apps get `AXManualAccessibility` enabled on activation;
+  an already-focused Electron app may need one click in the field before its first dictation.
 - **Global hotkey permissions:** Carbon hotkey avoids Input Monitoring for toggle; event-tap
   hold-to-talk needs Input Monitoring. Accessibility permission is required for AX insertion.
 - **NSPanel across Spaces/full-screen and multiple displays:** `BubblePlacement` clamps bubble
   and caption to visible frames across screens in unit tests; physical multi-display/full-screen
-  verification still needs a multi-monitor host.
+  verification still needs a multi-monitor host (single display here).
 - **Audio input formats / Bluetooth devices:** `AVAudioConverter` handles 44.1/48 kHz; verify
   default-device changes and input permission TCC prompt.
 - **No keyboard metadata like Android's `inputType`:** terminal detection uses the frontmost
