@@ -38,14 +38,19 @@ These are deliberate constraints. Preserve them when fixing bugs or adding featu
 
 ```
 Sources/CTinyASR/        Vendored Apache-2.0 C headers (tinyasr.h, tinylid.h) + linker flags
-Sources/TinyFlowCore/    Pure Swift, no AppKit: Language/PackCatalog, Models/PackStore,
-                         Transcript parser, AudioLoader (16 kHz PCM16/WAV), InsertionPolicy
+Sources/TinyFlowCore/    Pure Swift, no AppKit: Language/PackCatalog, Models/PackStore
+                         (import/verify/delete/installedPacks), Transcript parser, AudioLoader
+                         (16 kHz PCM16/WAV), InsertionPolicy, Preferences (UserDefaults-backed),
+                         LastDictation (memory-only 2 min), EngineGuard (load markers)
 Sources/TinyFlowASR/     Swift bridge: TinyASRModel/Session, Decoder (streaming events),
                          LanguageDetector (TinyLID + Silero VAD)
-Sources/TinyFlowMac/     AppKit menu-bar shell (LSUIElement): status item, Accessibility
-                         insertion, clipboard+⌘V fallback/restore
-Sources/tinyflow-cli/    Offline developer CLI: info, import-pack, decode, lid
-Tests/TinyFlowCoreTests/ Unit tests for parser, catalog/pack verification, audio, policy
+Sources/TinyFlowMac/     AppKit LSUIElement shell: status item/menu, settings window
+                         (General, Languages & Packs, Voice, Permissions), language picker sheet,
+                         permissions helpers, AX insertion, clipboard+⌘V fallback/restore,
+                         AppModel, UIBuilder
+Sources/tinyflow-cli/    Offline developer CLI: info, import-pack, decode, lid, hold
+Tests/TinyFlowCoreTests/ Unit tests for parser, catalog/pack verification, audio, insertion
+                         policy, preferences/auto-detect, Last dictation, EngineGuard
 ```
 
 `TinyFlowCore` stays independent of AppKit and of the native engine where possible; `TinyFlowASR`
@@ -130,15 +135,56 @@ and the bubble/toast UX. M0 menu-bar actions run inside the bare status-item app
 - **M2 planned:** `AVAudioEngine` input tap → `AVAudioConverter` → 16 kHz mono float; bounded
   queue; prime capture on press; no microphone open at idle; discard audio on cancel.
 
-## Planned shell & UX (M1–M3 specs)
+## Shell, models UI and preferences (M1 implemented)
 
-- **Menu-bar app:** `LSUIElement`, programmatic AppKit, no Dock icon; status item menu and later
-  a non-activating floating `NSPanel` bubble joining all Spaces/full-screen (`canJoinAllSpaces`,
-  `fullScreenAuxiliary`).
-- **Bubble:** compact idle button and expanded pill (✕ / level meter / ✓); separate non-touchable
-  two-line live caption (committed ink + in-progress accent); press becomes tap/hold (~170 ms)/drag;
-  hold-to-talk finishes on release; hands-free finishes on ✓ by default; optional 6 s transcript
-  inactivity auto-finish (off by default).
+- **App bundle:** `LSUIElement=true`, `NSMicrophoneUsageDescription`, generated `TinyFlow.icns`,
+  bundled verified runtime models and third-party notices; ad-hoc signed by default with
+  `TINYFLOW_SIGN_IDENTITY` support. No network framework or URL literals in app targets.
+- **Menu-bar status item:** waveform icon (slashed when disabled), menu with Open TinyFlow…,
+  TinyFlow Enabled toggle (persists `app.enabled`), Copy/Dismiss Last Dictation, permissions
+  summary + onboarding link, Insertion Test submenu (AX → clipboard fallback / clipboard-only),
+  last action line and Quit. Opening the window activates the accessory app.
+- **Settings window:** programmatic AppKit sidebar with General, Languages & Packs, Voice and
+  Permissions sections; first launch opens General (`app.hasOpenedBefore`), later launches stay
+  menu-bar-only. `--section <general|languages|voice|permissions>` opens a section for
+  QA/screenshots and `--probe-auto`/`--probe-clipboard` retain the M0 insertion proof.
+- **General:** Enable TinyFlow checkbox, selected language/auto-detect + pack readiness summary,
+  Quick buttons to Languages/Permissions, and Last dictation box with Copy/Dismiss.
+- **Languages & Packs:** searchable 94-language picker sheet (native names, codes, installed
+  checkmark); `NSOpenPanel` import for the selected language's `.tzf.gz` with background
+  verification/decompression, progress indicator, status text, wrong-pack filename guard and
+  error alert; auto-detect checkbox + checklist of ready languages (requires ≥2 distinct
+  `lidKey`s); installed pack table (pack, size, checksum state) with Verify (background SHA-256),
+  Delete (confirmation, removes file+sidecar, reconciles selected/auto preferences, resets
+  EngineGuard) and Reset Speech Engine.
+- **Voice:** persisted toggles Spoken commands (default on), Remove fillers (default on),
+  Finish after long pause 6 s (default off); Context words field; Replacement rules text view;
+  all edits save immediately to UserDefaults.
+- **Permissions:** Microphone status (`AVCaptureDevice.authorizationStatus`), Request Access
+  (`AVCaptureDevice.requestAccess`) or Open System Settings; Accessibility status
+  (`AXIsProcessTrusted`), Request prompt (`AXIsProcessTrustedWithOptions` with prompt) or Open
+  System Settings; refresh on window becoming key. Input Monitoring is explicitly not requested.
+- **Preferences keys (UserDefaults):** `app.enabled` (true), `app.hasOpenedBefore`,
+  `models.language` (en), `models.auto` (false), `models.auto_languages` (string array),
+  `voice.commands` (true), `voice.autoFinish` (false), `voice.fillers` (true), `voice.context` (""),
+  `voice.replacements` (""). `select(language)` turns auto off and records ready languages as auto
+  candidates; `setAuto` stays off unless `canAuto()` (≥2 distinct ready `lidKey`s);
+  `reconcilePacks()` repairs selection/auto after pack deletion.
+- **Last dictation:** `LastDictation` value type, 120 s lifetime, memory only; `AppModel` schedules
+  a 1 s expiry timer only while populated; rejection of an insertion (including the menu test
+  phrase) stores text; Copy writes the general pasteboard; Dismiss clears. No persistence.
+- **EngineGuard:** `engine_loading` / `engine_blocked` markers under
+  `~/Library/Application Support/TinyFlow/`; pack deletion and Reset Speech Engine clear them.
+
+## Planned UX (M2–M3 specs)
+
+- **Floating bubble (M2):** non-activating `NSPanel` joining all Spaces/full-screen
+  (`canJoinAllSpaces`, `fullScreenAuxiliary`), compact idle button and expanded pill with ✕ /
+  level meter / ✓, separate non-touchable two-line live caption (committed ink + in-progress
+  accent), hold/tap/drag gestures.
+- **Dictation loop (M2):** capture and gesture behavior above; hold-to-talk finishes on release;
+  hands-free finishes on ✓ by default; optional 6 s transcript inactivity auto-finish (off by
+  default).
 - **Global hotkey:** Carbon `RegisterEventHotKey` default `⌥⌘Space` toggles hands-free; keyboard
   hold-to-talk via event tap is optional and would need Input Monitoring.
 - **Session/target guards (M3):** one single-use target (app + field identity), fail closed on
@@ -166,10 +212,12 @@ real accuracy evidence justifies it.
 - `scripts/build-tinyasr.sh`: sparse-checkout pinned TinyASR into ignored `build/tinyasr/`, verify
   clean tree + header equality, build arm64 static lib, copy to `build/tinyasr/lib/libtinyasr.a`.
 - `scripts/build-app.sh`: one-command build of TinyASR, runtime models, SwiftPM release products,
-  `build/TinyFlow.app` bundle (Info.plist, verified resources, notices) and code signing
-  (ad-hoc by default; `TINYFLOW_SIGN_IDENTITY` for a real identity).
+  generated icon, `build/TinyFlow.app` bundle (Info.plist, verified resources, notices) and code
+  signing (ad-hoc by default; `TINYFLOW_SIGN_IDENTITY` for a real identity).
 - `scripts/ci.sh`: local gate — unit tests, release build, bundle/sign checks, LSUIElement check,
   missing-resource checks, no-network source scan + `otool -L` framework check, sizes/digests.
-- Tests (`Tests/TinyFlowCoreTests`): transcript event parsing/join/UTF-16/eou/replace, full
-  catalog integrity + pinned hashes, pack sidecar/fallback verification, import rejection on bad
-  size, runtime verification, PCM16/WAV loading, insertion policy secure/editable/fallback rules.
+- Tests (`Tests/TinyFlowCoreTests`, 24 tests): transcript event parsing/join/UTF-16/eou/replace,
+  full catalog integrity + pinned hashes, pack sidecar/fallback verification, import rejection on
+  bad size, runtime verification + installed pack listing/deletion, PCM16/WAV loading, insertion
+  policy secure/editable/fallback rules, preferences defaults/selection/auto-detect/reconcile,
+  Last dictation expiry/clear, EngineGuard markers/reset.

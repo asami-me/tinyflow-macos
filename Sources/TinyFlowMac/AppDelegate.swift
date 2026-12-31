@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Menu-bar-only AppKit shell for the M0 insertion spike (no Dock icon, no network, no model loaded).
+// Menu-bar-only AppKit shell (no Dock icon, no network). M1 adds settings, onboarding and pack manager.
 
 import AppKit
 import Foundation
+import TinyFlowCore
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let model = AppModel()
     private var statusBar: StatusBarController?
+    private var windowController: MainWindowController?
     private var probeArguments: [String: String] = [:]
     private var isProbe = false
+    private var forcedSection: SettingsSection?
 
     private static func log(_ message: String) {
         let line = "[TinyFlowMac] \(message)\n"
@@ -29,6 +33,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         let args = Array(CommandLine.arguments.dropFirst())
+        if let index = args.firstIndex(of: "--section"), index + 1 < args.count {
+            switch args[index + 1].lowercased() {
+            case "general": forcedSection = .general
+            case "languages", "packs": forcedSection = .languages
+            case "voice": forcedSection = .voice
+            case "permissions": forcedSection = .permissions
+            default: break
+            }
+        }
         if args.first == "--probe-auto" || args.first == "--probe-clipboard" {
             isProbe = true
             probeArguments["mode"] = args.first == "--probe-auto" ? "auto" : "clipboard"
@@ -38,16 +51,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        statusBar = StatusBarController(log: Self.log)
+        statusBar = StatusBarController(model: model, openWindow: { [weak self] section in
+            self?.showWindow(section)
+        }, log: Self.log)
         let trusted = AccessibilityBridge.isTrusted(prompt: false)
-        Self.log("menu-bar proof ready; accessibilityTrusted=\(trusted)")
+        Self.log("menu-bar shell ready; accessibilityTrusted=\(trusted)")
 
         if isProbe {
             let delay = Double(probeArguments["delay"] ?? "1.5") ?? 1.5
             Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
                 Task { @MainActor in self?.runProbe() }
             }
+        } else if let forcedSection {
+            showWindow(forcedSection)
+        } else if !model.preferences.hasOpenedBefore {
+            model.preferences.hasOpenedBefore = true
+            showWindow(.general)
         }
+    }
+
+    func showWindow(_ section: SettingsSection) {
+        if windowController == nil {
+            windowController = MainWindowController(model: model)
+        }
+        windowController?.show(section: section)
     }
 
     private func runProbe() {
@@ -55,6 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let text = probeArguments["text"] ?? StatusBarController.proofText
         let outcome = Inserter.insert(text, mode: mode)
         let method = outcome.method?.rawValue ?? "rejected"
+        if outcome.method == nil { model.setLastDictation(text) }
         let line = "PROBE_RESULT method=\(method) reason=\(outcome.rejectedReason ?? "-") target=\(outcome.targetDescription)"
         Self.log(line)
         print(line)

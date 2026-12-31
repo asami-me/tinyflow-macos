@@ -1,6 +1,6 @@
 # TinyFlow for macOS — Plan & Build Log
 
-Status: **M0 complete; M1 next.** Android remains the primary product; macOS is a native companion
+Status: **M0 and M1 complete; M2 next.** Android remains the primary product; macOS is a native companion
 reusing the same offline TinyASR stack and pack format.
 
 **Ownership & license decision:** this is a **new public repo** (`asami-me/tinyflow-macos`) with
@@ -58,13 +58,16 @@ Sources/
   TinyFlowCore/          # pure Swift: Language/PackCatalog, Models/PackStore, Transcript,
                          # AudioLoader, InsertionPolicy (unit-testable, no AppKit)
   TinyFlowASR/           # Swift bridge: TinyASRModel/Session, Decoder, LanguageDetector
-  TinyFlowMac/           # AppKit shell: status item, menu-bar proof, AX/clipboard insertion
-  tinyflow-cli/          # offline CLI: info, import-pack, decode, lid
+  TinyFlowMac/           # AppKit shell: status item/menu, settings window (General,
+                         # Languages & Packs, Voice, Permissions), permissions helpers,
+                         # AX/clipboard insertion, AppModel, Last dictation UI
+  tinyflow-cli/          # offline CLI: info, import-pack, decode, lid, hold
 Tests/TinyFlowCoreTests/
 scripts/
   build-tinyasr.sh       # fetch pinned revision into ignored build/tinyasr; cargo build arm64 static lib
   prepare-runtime-models.sh # stage + SHA-256 verify VAD/TinyPar/TinyLID
-  build-app.sh           # swift build, assemble + sign build/TinyFlow.app
+  build-app.sh           # swift build, icon, assemble + sign build/TinyFlow.app
+  make-icon.swift        # programmatic icon iconset generator (no binary artwork committed)
   make-test-audio.sh     # say + afconvert 16 kHz mono test fixtures
   ci.sh                  # swift test + build + bundle/sign checks + no-network scan + SHA-256
 Resources/Info.plist
@@ -93,11 +96,21 @@ Goal: prove the hard parts before building full UX.
 Acceptance: one command builds the app; CLI decodes English + Arabic correctly; menu-bar test
 insert lands in another app; measurements recorded; no network APIs in app target. **Met.**
 
-### M1 — Shell & models (next)
+### M1 — Shell & models (complete)
 SwiftPM package layout; `.app` bundler + Info.plist/resources/icon; permissions onboarding
 (Microphone, Accessibility; Input Monitoring only if keyboard hold added); pack import UI with
 size/SHA verification and pack manager; settings/preferences; menu-bar menu; status item toggle;
 last-dictation UI; local CI script.
+
+Delivered: generated `TinyFlow.icns`; `NSMicrophoneUsageDescription`; programmatic AppKit
+settings window (General / Languages & Packs / Voice / Permissions) with sidebar; searchable
+94-language picker; `NSOpenPanel` gzip import with progress, exact size/SHA-256 verification and
+wrong-pack guard; installed pack table with Verify/Delete/Reset Speech Engine; auto-detect
+checklist enforcing two acoustically distinct ready languages; UserDefaults preferences with
+tested defaults; permissions status/request/System Settings links; menu-bar enable toggle;
+memory-only 2-minute Last dictation with Copy/Dismiss; 24 unit tests; CI expanded to check icon,
+microphone usage description, bundle/signing and no-network invariants. See STATE.md for M1
+verification evidence and measurements.
 
 ### M2 — Dictation loop & bubble
 AVAudioEngine capture/resampling; streaming decoder with partials; `NSPanel` bubble + caption;

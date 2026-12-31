@@ -13,10 +13,13 @@ cd "$ROOT"
 swift build -c release --product TinyFlowMac
 swift build -c release --product tinyflow-cli
 
-rm -rf "$APP"
+rm -rf "$APP" "$ROOT/build/AppIcon.iconset" "$ROOT/build/AppIcon.icns"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/models" "$APP/Contents/Resources/ThirdParty"
 cp "$ROOT/.build/release/TinyFlowMac" "$APP/Contents/MacOS/TinyFlowMac"
 cp "$ROOT/Resources/Info.plist" "$APP/Contents/Info.plist"
+swift "$ROOT/scripts/make-icon.swift" "$ROOT/build/AppIcon.iconset"
+iconutil -c icns "$ROOT/build/AppIcon.iconset" -o "$ROOT/build/AppIcon.icns"
+cp "$ROOT/build/AppIcon.icns" "$APP/Contents/Resources/TinyFlow.icns"
 cp "$ROOT/build/runtime-models/"* "$APP/Contents/Resources/models/"
 cp "$ROOT/third_party/TinyASR-LICENSE.txt" "$APP/Contents/Resources/ThirdParty/TinyASR-LICENSE.txt"
 cp "$ROOT/LICENSE" "$APP/Contents/Resources/LICENSE"

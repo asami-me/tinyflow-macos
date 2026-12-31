@@ -34,6 +34,7 @@ public enum PackError: Error, CustomStringConvertible, LocalizedError {
     case badSize(String, expected: Int64, actual: Int64)
     case checksumMismatch(String, expected: String, actual: String)
     case decompressionFailed(String)
+    case unknownPack(String)
     case io(String)
 
     public var description: String {
@@ -44,6 +45,7 @@ public enum PackError: Error, CustomStringConvertible, LocalizedError {
         case .checksumMismatch(let name, let expected, let actual):
             return "SHA-256 mismatch for \(name): expected \(expected), got \(actual)"
         case .decompressionFailed(let name): return "Could not decompress \(name)"
+        case .unknownPack(let name): return "Unknown language pack: \(name)"
         case .io(let message): return "I/O error: \(message)"
         }
     }
@@ -101,7 +103,15 @@ public enum Hashing {
     }
 }
 
-public final class PackStore {
+public struct InstalledPack: Hashable, Sendable, Identifiable {
+    public let name: String
+    public let bytes: Int64
+    public let languages: [Language]
+
+    public var id: String { name }
+}
+
+public struct PackStore: Sendable {
     public let root: URL
 
     public init(root: URL) {
@@ -119,6 +129,35 @@ public final class PackStore {
 
     public func fileURL(_ name: String) -> URL {
         root.appendingPathComponent(name, isDirectory: false)
+    }
+
+    /// Installed language packs present on disk, grouped by pack file and sorted by name.
+    public func installedPacks() -> [InstalledPack] {
+        let grouped = Dictionary(grouping: Language.all, by: { $0.model.name })
+        return grouped.compactMap { name, languages in
+            let url = fileURL(name)
+            guard FileManager.default.fileExists(atPath: url.path),
+                  let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0
+            else { return nil }
+            return InstalledPack(name: name, bytes: Int64(size), languages: languages)
+        }.sorted { $0.name < $1.name }
+    }
+
+    /// Remove an installed pack and its checksum sidecar.
+    public func deletePack(name: String) throws {
+        guard PackCatalog.packs.values.contains(where: { $0.name == name }) else {
+            throw PackError.unknownPack(name)
+        }
+        let fm = FileManager.default
+        let file = fileURL(name)
+        if fm.fileExists(atPath: file.path) {
+            do { try fm.removeItem(at: file) } catch {
+                throw PackError.io("Cannot delete \(name): \(error.localizedDescription)")
+            }
+        }
+        try? fm.removeItem(at: fileURL(name + ".sha256"))
+        try? fm.removeItem(at: fileURL(name + ".sha256.part"))
+        try? fm.removeItem(at: fileURL(name + ".part"))
     }
 
     /// Verify one runtime model file against its pinned size and SHA-256.

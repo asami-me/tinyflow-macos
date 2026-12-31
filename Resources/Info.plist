@@ -8,6 +8,8 @@
     <string>TinyFlow</string>
     <key>CFBundleExecutable</key>
     <string>TinyFlowMac</string>
+    <key>CFBundleIconFile</key>
+    <string>TinyFlow</string>
     <key>CFBundleIdentifier</key>
     <string>org.tinyflow.macos</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -28,6 +30,8 @@
     <true/>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>TinyFlow uses the microphone only while you are dictating. Audio stays in memory and is never uploaded.</string>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
 </dict>

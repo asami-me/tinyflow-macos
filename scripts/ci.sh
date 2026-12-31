@@ -17,6 +17,12 @@ echo "== bundle checks =="
 [ "$(plutil -extract LSUIElement raw "$APP/Contents/Info.plist")" = "true" ] || {
   echo "error: LSUIElement must be true" >&2; exit 1;
 }
+[ -n "$(plutil -extract NSMicrophoneUsageDescription raw "$APP/Contents/Info.plist")" ] || {
+  echo "error: NSMicrophoneUsageDescription is required" >&2; exit 1;
+}
+[ -f "$APP/Contents/Resources/TinyFlow.icns" ] || {
+  echo "error: missing app icon TinyFlow.icns" >&2; exit 1;
+}
 codesign --verify --deep --strict "$APP"
 missing=0
 for f in silero_vad.onnx tinypar.tpar tinylid.bin; do

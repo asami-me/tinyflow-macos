@@ -1,84 +1,155 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Bare M0 menu-bar shell: status item with insertion-proof actions.
+// Menu-bar status item and shell menu actions.
 
 import AppKit
+import Foundation
 import TinyFlowCore
 
 @MainActor
-final class StatusBarController: NSObject {
+final class StatusBarController: NSObject, NSMenuDelegate {
     static let proofText = "TinyFlow insertion proof from the menu bar."
 
-    private let statusItem: NSStatusItem
-    private let resultItem: NSMenuItem
-    private let trustItem: NSMenuItem
+    private let model: AppModel
+    private let openWindow: (SettingsSection) -> Void
     private let log: (String) -> Void
+    private let statusItem: NSStatusItem
+    private let enabledItem: NSMenuItem
+    private let copyLastItem: NSMenuItem
+    private let clearLastItem: NSMenuItem
+    private let permissionSummaryItem: NSMenuItem
+    private let resultItem: NSMenuItem
 
-    init(log: @escaping (String) -> Void) {
+    init(model: AppModel, openWindow: @escaping (SettingsSection) -> Void,
+         log: @escaping (String) -> Void) {
+        self.model = model
+        self.openWindow = openWindow
         self.log = log
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        resultItem = NSMenuItem(title: "Last: idle", action: nil, keyEquivalent: "")
-        trustItem = NSMenuItem(title: "Accessibility permission…", action: nil, keyEquivalent: "")
+        enabledItem = NSMenuItem(title: "TinyFlow Enabled", action: nil, keyEquivalent: "")
+        copyLastItem = NSMenuItem(title: "Copy Last Dictation", action: nil, keyEquivalent: "")
+        clearLastItem = NSMenuItem(title: "Dismiss Last Dictation", action: nil, keyEquivalent: "")
+        permissionSummaryItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        resultItem = NSMenuItem(title: "Last action: idle", action: nil, keyEquivalent: "")
         super.init()
 
         if let button = statusItem.button {
-            if let image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "TinyFlow") {
-                button.image = image
-                button.imagePosition = .imageOnly
-            } else {
-                button.title = "TF"
-            }
-            button.toolTip = "TinyFlow M0 insertion proof"
+            button.toolTip = "TinyFlow"
         }
 
         let menu = NSMenu()
-        let auto = NSMenuItem(
-            title: "Insert test phrase (AX → clipboard fallback)",
-            action: #selector(insertAutomatic), keyEquivalent: "")
-        auto.target = self
-        menu.addItem(auto)
+        menu.delegate = self
 
-        let clipboard = NSMenuItem(
-            title: "Insert via clipboard + ⌘V only", action: #selector(insertClipboard), keyEquivalent: "")
-        clipboard.target = self
-        menu.addItem(clipboard)
+        let openItem = NSMenuItem(title: "Open TinyFlow…", action: #selector(openTinyFlow), keyEquivalent: ",")
+        openItem.target = self
+        menu.addItem(openItem)
+
+        enabledItem.target = self
+        enabledItem.action = #selector(toggleEnabled)
+        menu.addItem(enabledItem)
 
         menu.addItem(.separator())
+
+        copyLastItem.target = self
+        copyLastItem.action = #selector(copyLastDictation)
+        menu.addItem(copyLastItem)
+        clearLastItem.target = self
+        clearLastItem.action = #selector(clearLastDictation)
+        menu.addItem(clearLastItem)
+
+        menu.addItem(.separator())
+
+        permissionSummaryItem.isEnabled = false
+        menu.addItem(permissionSummaryItem)
+        let permissionsItem = NSMenuItem(
+            title: "Permissions & Onboarding…", action: #selector(openPermissions), keyEquivalent: "")
+        permissionsItem.target = self
+        menu.addItem(permissionsItem)
+
+        let testItem = NSMenuItem(title: "Insertion Test", action: nil, keyEquivalent: "")
+        let testMenu = NSMenu()
+        let autoTest = NSMenuItem(
+            title: "Insert Test Phrase (AX → clipboard fallback)",
+            action: #selector(testAutoInsert), keyEquivalent: "")
+        autoTest.target = self
+        testMenu.addItem(autoTest)
+        let clipboardTest = NSMenuItem(
+            title: "Insert Test Phrase (clipboard + ⌘V only)",
+            action: #selector(testClipboardInsert), keyEquivalent: "")
+        clipboardTest.target = self
+        testMenu.addItem(clipboardTest)
+        testItem.submenu = testMenu
+        menu.addItem(testItem)
+
         resultItem.isEnabled = false
         menu.addItem(resultItem)
-        trustItem.target = self
-        trustItem.action = #selector(requestAccessibility)
-        menu.addItem(trustItem)
 
         menu.addItem(.separator())
-        let quit = NSMenuItem(title: "Quit TinyFlow", action: #selector(quit), keyEquivalent: "q")
-        quit.target = self
-        menu.addItem(quit)
+        let quitItem = NSMenuItem(title: "Quit TinyFlow", action: #selector(quit), keyEquivalent: "q")
+        quitItem.target = self
+        menu.addItem(quitItem)
+
         statusItem.menu = menu
-        refreshTrust()
+        _ = model.observe { [weak self] in self?.refresh() }
+        refresh()
     }
 
-    func refreshTrust() {
-        let trusted = AccessibilityBridge.isTrusted(prompt: false)
-        trustItem.title = trusted
-            ? "Accessibility: granted"
-            : "Accessibility: not granted — click to request"
+    func menuWillOpen(_ menu: NSMenu) {
+        refresh()
     }
 
-    @objc private func requestAccessibility() {
-        _ = AccessibilityBridge.isTrusted(prompt: true)
-        refreshTrust()
+    func refresh() {
+        let enabled = model.preferences.enabled
+        enabledItem.state = enabled ? .on : .off
+        if let button = statusItem.button {
+            let symbol = enabled ? "waveform" : "waveform.slash"
+            if let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "TinyFlow") {
+                button.image = image
+                button.imagePosition = .imageOnly
+            } else {
+                button.title = enabled ? "TF" : "TF̸"
+            }
+            button.toolTip = enabled ? "TinyFlow — enabled" : "TinyFlow — disabled"
+        }
+        let hasLast = model.activeLastDictation() != nil
+        copyLastItem.isEnabled = hasLast
+        clearLastItem.isEnabled = hasLast
+        permissionSummaryItem.title =
+            "Mic: \(MicrophonePermission.statusText) · Accessibility: \(AccessibilityPermission.statusText)"
     }
 
-    @objc private func insertAutomatic() {
+    @objc private func openTinyFlow() {
+        openWindow(.general)
+    }
+
+    @objc private func openPermissions() {
+        openWindow(.permissions)
+    }
+
+    @objc private func toggleEnabled() {
+        model.preferences.enabled.toggle()
+        model.notify()
+        log("TinyFlow enabled=\(model.preferences.enabled)")
+    }
+
+    @objc private func copyLastDictation() {
+        model.copyLastDictation()
+        log("copied last dictation")
+    }
+
+    @objc private func clearLastDictation() {
+        model.clearLastDictation()
+        log("dismissed last dictation")
+    }
+
+    @objc private func testAutoInsert() {
         run(mode: .automatic, text: Self.proofText)
     }
 
-    @objc private func insertClipboard() {
+    @objc private func testClipboardInsert() {
         run(mode: .clipboardOnly, text: Self.proofText)
     }
 
     private func run(mode: Inserter.Mode, text: String) {
-        refreshTrust()
         let outcome = Inserter.insert(text, mode: mode)
         let summary: String
         if let method = outcome.method {
@@ -86,9 +157,11 @@ final class StatusBarController: NSObject {
             summary = "\(method.rawValue) OK\(note)"
         } else {
             summary = "rejected: \(outcome.rejectedReason ?? "unknown")"
+            model.setLastDictation(text)
         }
-        resultItem.title = "Last: \(summary) · \(outcome.targetDescription)"
+        resultItem.title = "Last action: \(summary)"
         log("insert \(mode): \(summary) · \(outcome.targetDescription)")
+        refresh()
     }
 
     @objc private func quit() {
