@@ -16,6 +16,7 @@ public final class Preferences {
         static let commands = "voice.commands"
         static let autoFinish = "voice.autoFinish"
         static let fillers = "voice.fillers"
+        static let terminal = "voice.terminal"
         static let context = "voice.context"
         static let replacements = "voice.replacements"
     }
@@ -58,6 +59,12 @@ public final class Preferences {
     public var removeFillers: Bool {
         get { bool(Keys.fillers, default: true) }
         set { defaults.set(newValue, forKey: Keys.fillers) }
+    }
+
+    /// Explicit override: treat every field as terminal-like (lowercase, drop trailing punctuation).
+    public var terminalMode: Bool {
+        get { bool(Keys.terminal, default: false) }
+        set { defaults.set(newValue, forKey: Keys.terminal) }
     }
 
     public var contextWords: String {

@@ -195,24 +195,42 @@ final class AudioCapture: DictationAudioSource {
     }
 }
 
+enum FileAudioSourceError: Error, CustomStringConvertible {
+    case exhausted
+    var description: String { "QA audio sequence exhausted." }
+}
+
 /// QA source: feeds a 16 kHz mono WAV/PCM file through the same streaming dictation loop in real time,
 /// followed by 7 s of silence so auto-finish can be exercised without microphone hardware.
+/// With a sequence, each dictation consumes the next file (for consecutive-dictation QA).
 @MainActor
 final class FileAudioSource: DictationAudioSource {
     var onInterruption: ((String) -> Void)?
-    private let path: String
+    private var queue: [String]
+    private let tailSamples: Int
     private var samples: [Float] = []
     private var offset = 0
     private var timer: Timer?
     private var handler: AudioCapture.ChunkHandler?
 
-    init(path: String) {
-        self.path = path
+    init(paths: [String]) {
+        self.queue = paths
+        let override = ProcessInfo.processInfo.environment["TINYFLOW_AUDIO_TAIL_SECONDS"].flatMap(Double.init)
+        let tailSeconds = override.flatMap { $0 >= 0 ? $0 : nil } ?? 7.0
+        tailSamples = Int(tailSeconds * 16_000)
+    }
+
+    convenience init(path: String) {
+        self.init(paths: [path])
     }
 
     func start(onChunk: @escaping AudioCapture.ChunkHandler) throws {
+        guard !queue.isEmpty else { throw FileAudioSourceError.exhausted }
+        let path = queue.removeFirst()
         let audio = try AudioLoader.load(path: path)
-        samples = audio.samples + [Float](repeating: 0, count: 7 * 16_000)
+        // A short leading silence matches natural press-to-speak latency and TinyASR's streaming warm-up.
+        let lead = [Float](repeating: 0, count: 4_800)
+        samples = lead + audio.samples + [Float](repeating: 0, count: tailSamples)
         offset = 0
         handler = onChunk
         timer?.invalidate()

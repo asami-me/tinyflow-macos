@@ -9,6 +9,7 @@ final class VoiceViewController: SectionViewController, NSTextFieldDelegate, NST
     private let commandsCheckbox = UI.checkbox("Spoken commands", target: nil, action: #selector(toggleChanged))
     private let autoFinishCheckbox = UI.checkbox("Finish after long pause (6 s)", target: nil, action: #selector(toggleChanged))
     private let fillersCheckbox = UI.checkbox("Remove fillers (English and Arabic only)", target: nil, action: #selector(toggleChanged))
+    private let terminalCheckbox = UI.checkbox("Terminal mode everywhere", target: nil, action: #selector(toggleChanged))
     private let contextField = NSTextField()
     private let rulesTextView = NSTextView()
 
@@ -22,12 +23,17 @@ final class VoiceViewController: SectionViewController, NSTextFieldDelegate, NST
         commandsCheckbox.target = self
         commandsCheckbox.action = #selector(toggleChanged)
         UI.addFullWidth(commandsCheckbox, to: stack)
-        UI.addFullWidth(UI.note("Whole-utterance commands such as “new line”, “delete that” and “press enter”."), to: stack)
+        UI.addFullWidth(UI.note("Whole-utterance commands such as “new line”, “delete that”, “delete word” and “press enter”. Delete-that, delete-word and backspace only touch text TinyFlow itself inserted; “clear all”, cut and paste act on the field as spoken."), to: stack)
 
         fillersCheckbox.target = self
         fillersCheckbox.action = #selector(toggleChanged)
         UI.addFullWidth(fillersCheckbox, to: stack)
         UI.addFullWidth(UI.note("Conservative removal of hesitation sounds; ambiguous Arabic discourse words are left untouched."), to: stack)
+
+        terminalCheckbox.target = self
+        terminalCheckbox.action = #selector(toggleChanged)
+        UI.addFullWidth(terminalCheckbox, to: stack)
+        UI.addFullWidth(UI.note("Known terminal apps (Terminal, iTerm2, Ghostty, Warp, Alacritty, kitty, WezTerm, Hyper) are detected automatically and get lowercase text without trailing punctuation. Enable to force that cleanup in any app."), to: stack)
 
         autoFinishCheckbox.target = self
         autoFinishCheckbox.action = #selector(toggleChanged)
@@ -71,6 +77,7 @@ final class VoiceViewController: SectionViewController, NSTextFieldDelegate, NST
         commandsCheckbox.state = model.preferences.commandsEnabled ? .on : .off
         autoFinishCheckbox.state = model.preferences.autoFinish ? .on : .off
         fillersCheckbox.state = model.preferences.removeFillers ? .on : .off
+        terminalCheckbox.state = model.preferences.terminalMode ? .on : .off
         if contextField.currentEditor() == nil {
             contextField.stringValue = model.preferences.contextWords
         }
@@ -83,6 +90,7 @@ final class VoiceViewController: SectionViewController, NSTextFieldDelegate, NST
         model.preferences.commandsEnabled = commandsCheckbox.state == .on
         model.preferences.autoFinish = autoFinishCheckbox.state == .on
         model.preferences.removeFillers = fillersCheckbox.state == .on
+        model.preferences.terminalMode = terminalCheckbox.state == .on
         model.notify()
     }
 

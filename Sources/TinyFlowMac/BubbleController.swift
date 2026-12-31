@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Floating non-activating bubble + two-line live caption, gestures, insertion and Last dictation handling.
+// Floating non-activating bubble + two-line live caption, gestures, target guard, post-processing and commands.
 
 import AppKit
 import Foundation
@@ -78,6 +78,14 @@ final class BubbleController: NSObject, DictationControllerDelegate, BubbleViewD
     private static let captionSize = NSSize(width: 360, height: 54)
     private static let originXKey = "bubble.x"
     private static let originYKey = "bubble.y"
+    private static let insertionRetryGrace: TimeInterval = 1.2
+    private static let insertionRetryStep: TimeInterval = 0.08
+    private static let targetMonitorInterval: TimeInterval = 0.12
+
+    private struct PendingFinalize {
+        let action: VoiceAction
+        let deadline: TimeInterval
+    }
 
     private let model: AppModel
     private let dictation: DictationController
@@ -94,7 +102,14 @@ final class BubbleController: NSObject, DictationControllerDelegate, BubbleViewD
     private var smoothedLevel: Float = 0
     private var messageTimer: Timer?
     private var transientMessageActive = false
-    private var anchorCenter: NSPoint = .zero
+    private var anchorCenter = BubblePoint(x: 0, y: 0)
+
+    private let targetSession = TargetSession()
+    private var lastTarget: CapturedTarget?
+    private var insertedBuffer = InsertedBuffer()
+    private var targetMonitorTimer: Timer?
+    private var finalizeTimer: Timer?
+    private var pendingFinalize: PendingFinalize?
 
     init(model: AppModel, log: @escaping (String) -> Void) {
         self.model = model
@@ -136,6 +151,9 @@ final class BubbleController: NSObject, DictationControllerDelegate, BubbleViewD
         dictation.delegate = self
         placeInitialBubble()
         _ = model.observe { [weak self] in self?.preferencesChanged() }
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(screensChanged),
+            name: NSApplication.didChangeScreenParametersNotification, object: nil)
         refreshVisibility()
     }
 
@@ -145,8 +163,9 @@ final class BubbleController: NSObject, DictationControllerDelegate, BubbleViewD
         guard model.preferences.enabled else { return }
         switch dictation.phase {
         case .idle:
-            _ = dictation.start()
+            if pendingFinalize == nil { _ = beginDictation() }
         case .listening:
+            stopTargetMonitoring()
             dictation.finish()
         case .processing:
             break
@@ -155,7 +174,36 @@ final class BubbleController: NSObject, DictationControllerDelegate, BubbleViewD
 
     func cancelDictation() {
         pressStartedSession = false
+        stopTargetMonitoring()
+        clearPendingFinalize()
+        targetSession.cancel()
         dictation.cancel()
+    }
+
+    @discardableResult
+    private func beginDictation() -> Bool {
+        guard model.preferences.enabled else { return false }
+        guard pendingFinalize == nil else { return false }
+        guard dictation.preflight() else { return false }
+        switch AccessibilityBridge.captureTarget() {
+        case .failure(let error):
+            log("dictation blocked: \(error.description)")
+            showTransientMessage(error.userMessage, color: warningColor())
+            return false
+        case .success(let target):
+            guard dictation.start() else { return false }
+            if let last = lastTarget, !last.matches(target) {
+                insertedBuffer.clear()
+            }
+            lastTarget = target
+            targetSession.begin(target)
+            startTargetMonitoring()
+            if model.activeLastDictation() != nil {
+                model.clearLastDictation()
+            }
+            log("target captured \(target.description)")
+            return true
+        }
     }
 
     private func preferencesChanged() {
@@ -169,85 +217,250 @@ final class BubbleController: NSObject, DictationControllerDelegate, BubbleViewD
                 captionPanel.orderFrontRegardless()
             }
         } else {
-            if dictation.phase != .idle { dictation.cancel() }
+            if dictation.phase != .idle || targetSession.isActive || pendingFinalize != nil {
+                cancelDictation()
+            }
             bubblePanel.orderOut(nil)
             captionPanel.orderOut(nil)
         }
     }
 
+    // MARK: Target guard
+
+    private func startTargetMonitoring() {
+        stopTargetMonitoring()
+        let timer = Timer(timeInterval: Self.targetMonitorInterval, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.validateTargetWhileListening() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        targetMonitorTimer = timer
+    }
+
+    private func stopTargetMonitoring() {
+        targetMonitorTimer?.invalidate()
+        targetMonitorTimer = nil
+    }
+
+    private func validateTargetWhileListening() {
+        guard dictation.phase == .listening, targetSession.isActive, let original = targetSession.target else { return }
+        switch AccessibilityBridge.captureTarget() {
+        case .success(let current) where original.matches(current):
+            return
+        case .success(let current):
+            abortForEditorChange("editor changed (\(original.description) -> \(current.description))")
+        case .failure(let error):
+            abortForEditorChange("target lost (\(error.description))")
+        }
+    }
+
+    private func abortForEditorChange(_ reason: String) {
+        log("target guard: \(reason)")
+        stopTargetMonitoring()
+        clearPendingFinalize()
+        targetSession.cancel()
+        lastTarget = nil
+        insertedBuffer.clear()
+        dictation.cancel()
+        showTransientMessage("Editor changed. Nothing inserted.", color: warningColor())
+    }
+
+    private func clearPendingFinalize() {
+        finalizeTimer?.invalidate()
+        finalizeTimer = nil
+        pendingFinalize = nil
+    }
+
+    private func beginFinalize(action: VoiceAction) {
+        clearPendingFinalize()
+        pendingFinalize = PendingFinalize(
+            action: action,
+            deadline: ProcessInfo.processInfo.systemUptime + Self.insertionRetryGrace)
+        attemptFinalize()
+    }
+
+    private func scheduleFinalizeRetry() {
+        guard pendingFinalize != nil else { return }
+        finalizeTimer?.invalidate()
+        let timer = Timer(timeInterval: Self.insertionRetryStep, repeats: false) { [weak self] _ in
+            Task { @MainActor in self?.attemptFinalize() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        finalizeTimer = timer
+    }
+
+    private func attemptFinalize() {
+        guard let pending = pendingFinalize, let original = targetSession.target else { return }
+        switch AccessibilityBridge.captureTarget() {
+        case .failure(.noFocusedElement):
+            if ProcessInfo.processInfo.systemUptime < pending.deadline {
+                scheduleFinalizeRetry()
+            } else {
+                rejectFinalize(pending, reason: "no focused accessibility element")
+            }
+        case .failure(let error):
+            rejectFinalize(pending, reason: error.description)
+        case .success(let current):
+            guard original.matches(current) else {
+                rejectFinalize(pending, reason: "editor changed")
+                return
+            }
+            clearPendingFinalize()
+            targetSession.consume()
+            lastTarget = current
+            execute(pending.action, target: current)
+        }
+    }
+
+    private func rejectFinalize(_ pending: PendingFinalize, reason: String) {
+        clearPendingFinalize()
+        targetSession.cancel()
+        lastTarget = nil
+        insertedBuffer.clear()
+        switch pending.action {
+        case .text(let value):
+            model.setLastDictation(value)
+            log("insert rejected: \(reason); saved \(value.count) chars to Last dictation")
+            showTransientMessage("Insertion rejected — saved to Last dictation.", color: warningColor())
+        default:
+            log("command rejected: \(reason)")
+            showTransientMessage("Editor changed. Nothing inserted.", color: warningColor())
+        }
+    }
+
+    private func execute(_ action: VoiceAction, target: CapturedTarget) {
+        switch action {
+        case .text(let value):
+            let prefix = insertedBuffer.spacingBefore(value)
+            let full = prefix + value
+            let outcome = Inserter.insert(full, into: target)
+            if let method = outcome.method {
+                insertedBuffer.track(full)
+                lastTarget = target
+                clearTransientAndHideCaption()
+                log("inserted via \(method.rawValue) \(describe(action)) prefix=\(prefix.count)")
+            } else {
+                let reason = outcome.rejectedReason ?? "unknown"
+                model.setLastDictation(value)
+                log("insert rejected: \(reason); saved \(value.count) chars to Last dictation")
+                showTransientMessage("Insertion rejected — saved to Last dictation.", color: warningColor())
+            }
+        case .undoLast, .deleteWord, .backspace, .clearField, .selectAll, .copy, .cut, .paste, .enter:
+            switch CommandExecutor.run(action, tracker: &insertedBuffer) {
+            case .done:
+                clearTransientAndHideCaption()
+                log("command \(describe(action)) executed")
+            case .nothingToDelete:
+                log("command \(describe(action)): nothing to delete")
+                showTransientMessage("Nothing to delete.")
+            case .failed:
+                log("command \(describe(action)) failed")
+                showTransientMessage("Could not complete the command.", color: warningColor())
+            }
+        }
+    }
+
+    private func describe(_ action: VoiceAction) -> String {
+        switch action {
+        case .text(let value): return "text(chars=\(value.count))"
+        case .undoLast: return "undoLast"
+        case .deleteWord: return "deleteWord"
+        case .backspace: return "backspace"
+        case .clearField: return "clearField"
+        case .selectAll: return "selectAll"
+        case .copy: return "copy"
+        case .cut: return "cut"
+        case .paste: return "paste"
+        case .enter: return "enter"
+        }
+    }
+
+    private func warningColor() -> NSColor {
+        NSColor(calibratedRed: 1, green: 0.78, blue: 0.45, alpha: 1)
+    }
+
     // MARK: Placement and sizing
+
+    private func screenList() -> [BubbleScreen] {
+        NSScreen.screens.map { screen in
+            BubbleScreen(frame: bubbleRect(screen.frame), visibleFrame: bubbleRect(screen.visibleFrame))
+        }
+    }
+
+    private func bubbleRect(_ rect: NSRect) -> BubbleRect {
+        BubbleRect(x: Double(rect.origin.x), y: Double(rect.origin.y),
+                   width: Double(rect.width), height: Double(rect.height))
+    }
+
+    private func nsRect(_ rect: BubbleRect) -> NSRect {
+        NSRect(x: rect.x, y: rect.y, width: rect.width, height: rect.height)
+    }
 
     private func placeInitialBubble() {
         let defaults = UserDefaults.standard
-        let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        var origin: NSPoint
+        let screens = screenList()
+        let primary = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let defaultIdle = NSRect(
+            x: primary.maxX - Self.idleSize.width - 24, y: primary.minY + 24,
+            width: Self.idleSize.width, height: Self.idleSize.height)
+        var anchor = BubblePoint(x: Double(defaultIdle.midX), y: Double(defaultIdle.midY))
         if defaults.object(forKey: Self.originXKey) != nil, defaults.object(forKey: Self.originYKey) != nil {
-            origin = NSPoint(x: defaults.double(forKey: Self.originXKey), y: defaults.double(forKey: Self.originYKey))
-            if !NSScreen.screens.contains(where: { $0.visibleFrame.insetBy(dx: 20, dy: 20).contains(origin) }) {
-                origin = NSPoint(x: screen.maxX - Self.idleSize.width - 24, y: screen.minY + 24)
-            }
-        } else {
-            origin = NSPoint(x: screen.maxX - Self.idleSize.width - 24, y: screen.minY + 24)
+            anchor = BubblePoint(
+                x: defaults.double(forKey: Self.originXKey) + Double(Self.idleSize.width) / 2,
+                y: defaults.double(forKey: Self.originYKey) + Double(Self.idleSize.height) / 2)
         }
-        let idleFrame = NSRect(origin: origin, size: Self.idleSize)
-        bubblePanel.setFrame(idleFrame, display: false)
+        let idleSize = BubbleSize(width: Double(Self.idleSize.width), height: Double(Self.idleSize.height))
+        let frame = BubblePlacement.bubbleFrame(anchor: anchor, size: idleSize, screens: screens)
+        bubblePanel.setFrame(nsRect(frame), display: false)
         bubbleView.frame = NSRect(origin: .zero, size: Self.idleSize)
-        anchorCenter = NSPoint(x: idleFrame.midX, y: idleFrame.midY)
+        anchorCenter = BubblePoint(x: frame.midX, y: frame.midY)
     }
 
     private func resizeBubble(to size: NSSize) {
         guard bubblePanel.frame.size != size else { return }
-        var newFrame = NSRect(
-            x: anchorCenter.x - size.width / 2, y: anchorCenter.y - size.height / 2,
-            width: size.width, height: size.height)
-        if let screen = screen(for: newFrame) {
-            newFrame = clamp(newFrame, to: screen.visibleFrame)
-        }
-        bubblePanel.setFrame(newFrame, display: true)
+        let frame = BubblePlacement.bubbleFrame(
+            anchor: anchorCenter,
+            size: BubbleSize(width: Double(size.width), height: Double(size.height)),
+            screens: screenList())
+        bubblePanel.setFrame(nsRect(frame), display: true)
         bubbleView.frame = NSRect(origin: .zero, size: size)
         updateCaptionPosition()
     }
 
-    private func screen(for rect: NSRect) -> NSScreen? {
-        let point = NSPoint(x: rect.midX, y: rect.midY)
-        return NSScreen.screens.first { $0.frame.contains(point) } ?? NSScreen.main
-    }
-
-    private func clamp(_ frame: NSRect, to visible: NSRect) -> NSRect {
-        var result = frame
-        result.origin.x = min(max(result.origin.x, visible.minX + 4), visible.maxX - result.width - 4)
-        result.origin.y = min(max(result.origin.y, visible.minY + 4), visible.maxY - result.height - 4)
-        return result
-    }
-
     private func updateCaptionPosition() {
-        let bubbleFrame = bubblePanel.frame
-        let visible = screen(for: bubbleFrame)?.visibleFrame
-            ?? NSScreen.main?.visibleFrame
-            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let size = Self.captionSize
-        var x = bubbleFrame.midX - size.width / 2
-        x = min(max(x, visible.minX + 8), visible.maxX - size.width - 8)
-        var y = bubbleFrame.maxY + 10
-        if y + size.height > visible.maxY - 8 {
-            y = bubbleFrame.minY - size.height - 10
-        }
-        y = min(max(y, visible.minY + 8), visible.maxY - size.height - 8)
-        captionPanel.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: true)
+        let bubbleFrame = bubbleRect(bubblePanel.frame)
+        let frame = BubblePlacement.captionFrame(
+            bubbleFrame: bubbleFrame,
+            size: BubbleSize(width: Double(Self.captionSize.width), height: Double(Self.captionSize.height)),
+            screens: screenList())
+        captionPanel.setFrame(nsRect(frame), display: true)
     }
 
     private func saveBubbleOrigin() {
-        var frame = bubblePanel.frame
-        if let screen = screen(for: frame) {
-            frame = clamp(frame, to: screen.visibleFrame)
-            bubblePanel.setFrame(frame, display: true)
-        }
-        anchorCenter = NSPoint(x: frame.midX, y: frame.midY)
-        let idleOrigin = NSPoint(
-            x: anchorCenter.x - Self.idleSize.width / 2,
-            y: anchorCenter.y - Self.idleSize.height / 2)
-        UserDefaults.standard.set(Double(idleOrigin.x), forKey: Self.originXKey)
-        UserDefaults.standard.set(Double(idleOrigin.y), forKey: Self.originYKey)
+        let frameSize = bubblePanel.frame.size
+        let center = BubblePoint(
+            x: Double(bubblePanel.frame.midX),
+            y: Double(bubblePanel.frame.midY))
+        let clamped = BubblePlacement.bubbleFrame(
+            anchor: center,
+            size: BubbleSize(width: Double(frameSize.width), height: Double(frameSize.height)),
+            screens: screenList())
+        bubblePanel.setFrame(nsRect(clamped), display: true)
+        anchorCenter = BubblePoint(x: clamped.midX, y: clamped.midY)
+        let idleX = anchorCenter.x - Double(Self.idleSize.width) / 2
+        let idleY = anchorCenter.y - Double(Self.idleSize.height) / 2
+        UserDefaults.standard.set(idleX, forKey: Self.originXKey)
+        UserDefaults.standard.set(idleY, forKey: Self.originYKey)
+        updateCaptionPosition()
+    }
+
+    @objc private func screensChanged() {
+        let size = bubblePanel.frame.size
+        let frame = BubblePlacement.bubbleFrame(
+            anchor: anchorCenter,
+            size: BubbleSize(width: Double(size.width), height: Double(size.height)),
+            screens: screenList())
+        bubblePanel.setFrame(nsRect(frame), display: true)
+        anchorCenter = BubblePoint(x: frame.midX, y: frame.midY)
         updateCaptionPosition()
     }
 
@@ -302,10 +515,18 @@ final class BubbleController: NSObject, DictationControllerDelegate, BubbleViewD
         }
     }
 
+    private func clearTransientAndHideCaption() {
+        messageTimer?.invalidate()
+        messageTimer = nil
+        transientMessageActive = false
+        captionPanel.orderOut(nil)
+    }
+
     // MARK: DictationControllerDelegate
 
     func dictationDidChangePhase(_ controller: DictationController, phase: DictationPhase) {
         self.phase = phase
+        if phase != .listening { stopTargetMonitoring() }
         updateBubbleVisual()
         if phase == .idle {
             previewText = ""
@@ -344,34 +565,68 @@ final class BubbleController: NSObject, DictationControllerDelegate, BubbleViewD
 
     func dictationDidFinish(_ controller: DictationController, text: String) {
         pressStartedSession = false
+        stopTargetMonitoring()
+        guard let original = targetSession.target else {
+            log("dictation finished without target")
+            showTransientMessage("Editor changed. Nothing inserted.", color: warningColor())
+            return
+        }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
+            targetSession.cancel()
+            clearPendingFinalize()
             showTransientMessage("No speech detected")
             return
         }
-        let outcome = Inserter.insert(trimmed)
-        if let method = outcome.method {
-            let note = outcome.rejectedReason.map { " (\($0))" } ?? ""
-            log("inserted via \(method.rawValue) chars=\(trimmed.count)\(note)")
-            captionPanel.orderOut(nil)
-        } else {
-            let reason = outcome.rejectedReason ?? "unknown"
-            model.setLastDictation(trimmed)
-            log("insert rejected: \(reason); saved to Last dictation")
-            showTransientMessage("Insertion rejected — saved to Last dictation.", color: NSColor(calibratedRed: 1, green: 0.82, blue: 0.45, alpha: 1))
+        let terminal = model.preferences.terminalMode
+            || Utterance.isTerminalBundle(original.bundleIdentifier)
+        let fillers = model.preferences.removeFillers
+            && Utterance.supportsFillerRemoval(languageCode: controller.activeLanguage?.code)
+        let rules = ReplacementRule.parse(model.preferences.replacementRules)
+        guard let action = Utterance.process(
+            raw: trimmed,
+            commands: model.preferences.commandsEnabled,
+            replacements: rules,
+            terminal: terminal,
+            fillers: fillers
+        ) else {
+            targetSession.cancel()
+            clearPendingFinalize()
+            log("dictation produced no insertable text")
+            showTransientMessage("No speech detected")
+            return
         }
+        log("processed \(describe(action)) terminal=\(terminal) fillers=\(fillers)")
+        if controller.lastFinishWasLimit {
+            targetSession.cancel()
+            clearPendingFinalize()
+            switch action {
+            case .text(let value):
+                model.setLastDictation(value)
+                log("recording limit: saved \(value.count) chars to Last dictation")
+                showTransientMessage("Five-minute limit reached — saved to Last dictation.", color: warningColor())
+            default:
+                log("recording limit: command skipped")
+                showTransientMessage("Five-minute limit reached.", color: warningColor())
+            }
+            return
+        }
+        beginFinalize(action: action)
     }
 
     func dictationDidFail(_ controller: DictationController, message: String) {
         pressStartedSession = false
-        showTransientMessage(message, color: NSColor(calibratedRed: 1, green: 0.78, blue: 0.45, alpha: 1))
+        stopTargetMonitoring()
+        clearPendingFinalize()
+        targetSession.cancel()
+        showTransientMessage(message, color: warningColor())
     }
 
     // MARK: BubbleViewDelegate
 
     func bubbleViewPressBegan(_ view: BubbleView) {
         guard model.preferences.enabled else { return }
-        pressStartedSession = dictation.start()
+        pressStartedSession = beginDictation()
     }
 
     func bubbleViewTapReleased(_ view: BubbleView) {
@@ -381,18 +636,19 @@ final class BubbleController: NSObject, DictationControllerDelegate, BubbleViewD
 
     func bubbleViewHoldReleased(_ view: BubbleView) {
         if pressStartedSession, dictation.phase == .listening {
+            stopTargetMonitoring()
             dictation.finish()
         }
         pressStartedSession = false
     }
 
     func bubbleViewCancelPressed(_ view: BubbleView) {
-        pressStartedSession = false
-        dictation.cancel()
+        cancelDictation()
     }
 
     func bubbleViewConfirmPressed(_ view: BubbleView) {
         if dictation.phase == .listening {
+            stopTargetMonitoring()
             dictation.finish()
         }
     }
@@ -400,7 +656,7 @@ final class BubbleController: NSObject, DictationControllerDelegate, BubbleViewD
     func bubbleViewDragBegan(_ view: BubbleView) {
         if pressStartedSession || dictation.phase != .idle {
             pressStartedSession = false
-            dictation.cancel()
+            cancelDictation()
         }
     }
 
@@ -410,8 +666,5 @@ final class BubbleController: NSObject, DictationControllerDelegate, BubbleViewD
 
     func bubbleViewDragEnded(_ view: BubbleView) {
         saveBubbleOrigin()
-        if let screen = NSScreen.screens.first(where: { $0.visibleFrame.insetBy(dx: 20, dy: 20).contains(bubblePanel.frame.origin) }) {
-            _ = screen
-        }
     }
 }

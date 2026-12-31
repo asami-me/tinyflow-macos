@@ -9,45 +9,47 @@ GPL Android repo). It reuses only the pinned Apache-2.0 [TinyASR](https://github
 engine, API headers, runtime models and language-pack format; all macOS code is original Swift.
 Licensed **GPL-3.0-or-later**; third-party notices are in [NOTICE](NOTICE).
 
-**Status:** M2 dictation loop & bubble complete — live microphone dictation, floating bubble with
-two-line two-tone caption, hold/tap/cancel/drag gestures, Carbon global hotkey, auto language
-detection, context biasing, optional auto-finish and idle model unload. M3 (insertion guards &
-post-processing) is next.
+**Status:** M3 insertion guards & post-processing complete — single-use target guard, fail-closed
+AX insertion with clipboard fallback/restore, replacement rules, terminal cleanup, conservative
+EN/AR filler removal, whole-utterance editing commands with own-text tracking, 5-minute recording
+cap, and multi-display placement math. M4 (hardening & distribution) is next.
 
 **Docs:** [Plan & milestones](docs/PLAN.md) · [Architecture & behaviour spec](docs/ARCHITECTURE.md) ·
 [Project state, measurements & build log](docs/STATE.md)
 
-## What works now (M2)
+## What works now (M3)
 
-- **Floating bubble:** non-activating `NSPanel` joining all Spaces/full-screen; compact idle
-  circle, expanded recording pill with ✕ / level-reactive waveform / ✓, draggable with remembered
-  position, hidden when disabled.
-- **Two-line live caption:** non-interactive floating pill above/below the bubble showing the
-  newest ~120 characters; committed text in white, in-progress guess in cyan; Arabic RTL works.
-- **Gestures:** press-and-hold ≥170 ms finishes on release (hold-to-talk); a tap starts hands-free
-  and stays recording until ✓ or the hotkey; ✕ cancels; drag moves the bubble.
-- **Global hotkey:** Carbon `RegisterEventHotKey`, default **⌃⌥Space**, toggles hands-free without
-  Input Monitoring or stealing focus. (`⌥⌘Space` is reserved by macOS Finder search, so the
-  original default was changed.) Configurable key-binding UI is deferred.
-- **Audio capture:** `AVAudioEngine` input tap → `AVAudioConverter` → 16 kHz mono float32 in
-  40 ms chunks; microphone opens only while dictating; interruption/config-change errors surface
-  in the caption. Verified with a real 48 kHz USB microphone and `say` playback.
-- **Streaming dictation:** dedicated serial high-QoS inference queue, streaming TinyASR partials
-  throttled to ~80 ms (commits flush immediately), bounded backpressure; final full-context text
-  inserted only on finish.
-- **Auto language (TinyLID):** buffers audio until speech, first check at 1.5 s, polls every
-  0.5 s, accepts p ≥ 0.5 or after a 4 s wait, keeps newest 30 s tail, replays buffered audio into
-  the chosen decoder; falls back safely if TinyLID is unavailable.
-- **Voice options:** context words passed to TinyASR context biasing; optional 6 s transcript
-  inactivity auto-finish (off by default, manual ✓ is default); models unload after 5 minutes
-  idle.
-- **Error/last-dictation handling:** clear caption messages for missing pack, permission, no
-  speech and capture failures; rejected insertion (including secure fields, fail closed) stores
-  the text in memory-only Last dictation for 2 minutes.
+- **Single-use target guard:** at dictation start TinyFlow snapshots the focused editable target
+  (process, role/subrole, editability, `AXIdentifier`, on-screen frame — never its contents). A
+  0.12 s monitor aborts with “Editor changed. Nothing inserted.” if focus or field changes while
+  listening. Finalization retries briefly (1.2 s, 80 ms steps) when no focused element is
+  available, rejects any other mismatch, and stores rejected text in Last dictation.
+- **Safe insertion:** Accessibility insertion requires `kAXSelectedTextAttribute` to be advertised
+  settable before writing (some custom AX elements claim a text role but ignore writes); otherwise
+  it falls back to clipboard + ⌘V only for an identified editable target, snapshotting and
+  restoring the pasteboard. Secure fields are rejected before any write or paste.
+- **Post-processing:** deterministic pipeline — terminal cleanup (auto-detected for Terminal,
+  iTerm2, Ghostty, Warp, Alacritty, kitty, WezTerm, Hyper, or forced with **Terminal mode
+  everywhere**), replacement rules (`phrase => replacement`, `re:pattern => replacement` with
+  `$1` groups), conservative English/Arabic filler removal, then whole-utterance commands: new
+  line/paragraph, delete that/scratch that/undo, delete word, backspace (accepts macOS ASR “back
+  space”), clear all, select all, copy, cut, paste, press enter/send/submit, and punctuation
+  (`period`, `comma`, `question mark`, `exclamation mark`). `literal …` bypasses commands/fillers.
+- **Own-text tracking:** TinyFlow tracks only the text it inserted to add spacing between
+  consecutive dictations and to keep delete-that / delete-word / backspace from touching text it
+  did not insert. Clear-all, select-all, copy, cut and paste act on the field as spoken.
+- **Recording cap:** dictation auto-finishes at 5 minutes; a timed-out transcript is saved to
+  Last dictation instead of inserted.
+- **Placement:** bubble/caption clamping math handles multiple displays and visible frames; drag
+  position is remembered across launches.
+- **M2 dictation loop still included:** live microphone capture (48 kHz → 16 kHz) or QA WAV feed,
+  streaming TinyASR partials, two-line two-tone live caption, hold/tap/cancel/drag bubble gestures,
+  Carbon global hotkey **⌃⌥Space**, TinyLID auto language detection, context biasing, optional 6 s
+  auto-finish, and idle model unload after 5 minutes.
 - **M1 shell still included:** `LSUIElement` menu-bar app with icon, menu-bar menu, settings
   window (General / Languages & Packs / Voice / Permissions), 94-language picker, verified
-  `.tzf.gz` import via `NSOpenPanel`, pack verify/delete/reset, permissions onboarding and Last
-  dictation Copy/Dismiss.
+  `.tzf.gz` import via `NSOpenPanel`, pack verify/delete/reset, permissions onboarding and
+  memory-only 2-minute Last dictation with Copy/Dismiss.
 - **Offline CLI:** `tinyflow-cli info | import-pack | decode | lid | hold`.
 
 ## Build & run
@@ -58,7 +60,7 @@ verify/stage the small Apache-2.0 runtime models (from a sibling Android checkou
 Hugging Face revision); no language packs or build artifacts are committed.
 
 ```bash
-./scripts/ci.sh                 # build TinyASR, run 28 unit tests, assemble + sign build/TinyFlow.app
+./scripts/ci.sh                 # build TinyASR, run 54 unit tests, assemble + sign build/TinyFlow.app
 open build/TinyFlow.app         # menu-bar icon (no Dock icon); onboarding window on first run
 ```
 
@@ -81,7 +83,11 @@ MODELS="$HOME/Library/Application Support/TinyFlow/Models/$REV"
   the same streaming dictation loop in real time followed by 7 s of silence, for deterministic
   bubble/auto-finish/language tests without microphone hardware. Microphone permission is skipped
   for this QA source only.
+- `TINYFLOW_AUDIO_SEQUENCE=/path/list` feeds one WAV per line, one per dictation, in order.
+- `TINYFLOW_AUDIO_TAIL_SECONDS=<n>` overrides the trailing silence (default 7 s);
+  `FileAudioSource` prepends 0.3 s of silence so short commands decode reliably.
 - `TINYFLOW_IDLE_UNLOAD_SECONDS=<n>` shortens the 5-minute idle model unload timer for testing.
+- `TINYFLOW_MAX_RECORDING_SECONDS=<n>` shortens the 5-minute recording cap for testing.
 - `TINYFLOW_LOG_FILE=/path/log` appends diagnostic lines (no audio or editor content).
 
 ## Privacy & offline invariants
@@ -90,5 +96,6 @@ MODELS="$HOME/Library/Application Support/TinyFlow/Models/$REV"
   checks the binary's linked frameworks. Packs are downloaded only in a browser and imported from
   a local file with size/SHA-256 verification.
 - Audio stays in memory; no recordings are written to disk. The app never reads surrounding
-  editor contents and rejects secure fields (fail closed). Last dictation is memory-only (2 min).
+  editor contents (target checks use only role/editability/identifier/frame metadata) and rejects
+  secure fields (fail closed). Last dictation is memory-only (2 min).
 - No secrets, language packs, APKs or personal device data are committed to this repo.

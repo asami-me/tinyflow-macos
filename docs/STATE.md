@@ -1,6 +1,6 @@
-# Project State, M0–M2 Results & Build Log
+# Project State, M0–M3 Results & Build Log
 
-Last updated: **2026-12-31** — M2 dictation loop & bubble complete; M3 next.
+Last updated: **2026-12-31** — M3 insertion guards & post-processing complete; M4 hardening & distribution next.
 
 ## Current snapshot
 
@@ -8,14 +8,67 @@ Last updated: **2026-12-31** — M2 dictation loop & bubble complete; M3 next.
 | :--- | :--- |
 | Public repo | https://github.com/asami-me/tinyflow-macos |
 | License | GPL-3.0-or-later (fresh Swift/AppKit code; Apache-2.0 TinyASR notices preserved) |
-| Status | **M0 complete · M1 complete · M2 complete · M3 (insertion guards & post-processing) next** |
+| Status | **M0 complete · M1 complete · M2 complete · M3 complete · M4 (hardening & distribution) next** |
 | Milestone doc | [PLAN.md](PLAN.md) · [ARCHITECTURE.md](ARCHITECTURE.md) |
 | Toolchain | macOS 27.3.1 (Apple M4, 16 GB), Xcode 26.3.0, Swift 6.2.4, Cargo 1.100.0, Rust target `aarch64-apple-darwin` |
 | Pinned TinyASR | `c2e03f26442ab2e4b9e14c3919a85eede2f86d84` (Apache-2.0, C API version 10) |
 | Pinned models | Hugging Face rev `0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239` |
-| Unit tests | 28 tests in `Tests/TinyFlowCoreTests`, all passing |
-| Local CI | `./scripts/ci.sh` green (TinyASR build, tests, release build, icon, app bundle/sign, `LSUIElement`, microphone usage string, resources, no-network scan) |
+| Unit tests | 54 tests in `Tests/TinyFlowCoreTests`, all passing |
+| Local CI | `./scripts/ci.sh` green (TinyASR build, 54 tests, release build, icon, app bundle/sign, `LSUIElement`, microphone usage string, resources, no-network scan) |
 | App signing | Ad-hoc (`codesign --sign -`); `TINYFLOW_SIGN_IDENTITY` supported for a real identity |
+
+## M3 deliverables
+
+- **Post-processing (`Sources/TinyFlowCore/Utterance.swift`):** `VoiceAction`, `ReplacementRule`
+  (`phrase => replacement` case-insensitive whole-word literal with literal `$` escaping;
+  `re:pattern => replacement` case-insensitive regex with `$1` templates; `\n`, `\t`, `\\`
+  unescaping; invalid rules skipped), `Utterance.process` ordering (terminal cleanup → replacements
+  → `literal …` bypass → conservative EN/AR filler removal → whole-utterance commands), terminal
+  bundle detection (Terminal, iTerm2, Ghostty, Warp, Alacritty, kitty, WezTerm, Hyper) plus
+  explicit setting, `terminalText` preserving dot tokens (`.`, `..`, dotfiles), conservative
+  filler regexes leaving ambiguous Arabic discourse words (`يعني`, `طب`, `بص`, `آه`) untouched,
+  commands (new line/paragraph, delete that/scratch that/undo that/undo, delete word/delete last
+  word, backspace + `back space` macOS ASR alias, clear all/delete everything, select all,
+  copy/copy that, cut/cut that, paste/paste that, press enter/send that/submit, period/full stop,
+  comma, question mark, exclamation mark/point), `normalizeForCommand`, `spacingBefore`.
+- **Own-text tracking (`Sources/TinyFlowCore/InsertedBuffer.swift`):** tracks only TinyFlow-inserted
+  text; `spacingBefore`, `track`, `consumeUndoLast`, `consumeDeleteWord`, `consumeBackspace`,
+  `clear`; resets on target change.
+- **Placement math (`Sources/TinyFlowCore/BubblePlacement.swift`):** pure screen-selection,
+  bubble clamping per visible frame, caption placement above/flipped below and clamped on the
+  bubble's screen across multiple displays.
+- **Preferences:** `voice.terminal` (default false), plus the existing `voice.commands`,
+  `voice.fillers`, `voice.autoFinish`, `voice.context`, `voice.replacements`.
+- **Target guard (`Sources/TinyFlowMac/AccessibilityInserter.swift`, `DictationTarget.swift`):**
+  `CapturedTarget` snapshot (element, pid, bundle ID, role/subrole/editability, `AXIdentifier`,
+  on-screen frame), `matches` with `CFEqual` + metadata-identical frame fallback for NSTextView
+  wrapper differences, fail-closed `captureTarget()` (no trust / no focus / secure / non-editable),
+  `TargetSession` single-use guard; 0.12 s listening monitor aborts on editor/focus change;
+  finalization validates the target and retries only `.noFocusedElement` for up to 1.2 s at 80 ms
+  steps; rejected text → Last dictation, rejected commands → caption notice.
+- **Safer AX insertion:** `AccessibilityBridge.setSelectedText` requires
+  `AXUIElementIsAttributeSettable(kAXSelectedTextAttribute)` before writing; otherwise falls back
+  to clipboard + ⌘V with pasteboard snapshot/restore only for a verified editable target; secure
+  fields rejected before any write/paste.
+- **Command execution (`CommandExecutor.swift`):** synthetic `CGEvent` key events via
+  `.cgAnnotatedSessionEventTap` (backspaces for own-text delete-that/delete-word/backspace, ⌘A/⌘C/
+  ⌘X/⌘V, Return; enter tracks `\n`); `clearField`/`selectAll`/`cut`/`paste` update tracker.
+- **Bubble/dictation integration (`BubbleController.swift`):** single-use target guard monitor,
+  finalization retry/rejection, spacing via `InsertedBuffer`, terminal/filler/replacement/command
+  pipeline, own-text command guards, 5-minute limit handling (save transcript to Last dictation,
+  skip commands), multi-display placement/clamping and screen-change handling, target-change
+  buffer reset, Last dictation clear on new dictation.
+- **Dictation lifecycle (`DictationController.swift`):** `preflight()` / precondition errors,
+  `lastFinishWasLimit`, 5-minute recording timer (QA `TINYFLOW_MAX_RECORDING_SECONDS` override)
+  cancelled on every path, QA `TINYFLOW_AUDIO_SEQUENCE` multi-WAV support.
+- **Audio QA source (`AudioCapture.swift`):** `FileAudioSource(paths:)` queue with 0.3 s leading
+  silence and configurable trailing silence (`TINYFLOW_AUDIO_TAIL_SECONDS`, default 7 s) so short
+  spoken commands decode reliably.
+- **Voice settings UI (`VoiceViewController.swift`):** **Terminal mode everywhere** checkbox and
+  note; existing context/replacement fields wired; accurate own-text note.
+- **Tests:** 54 total (26 new: `UtteranceTests` 18, `InsertedBufferTests` 5,
+  `BubblePlacementTests` 3); `PreferencesTests` extended with terminal default assertion.
+- **Docs:** README, PLAN, ARCHITECTURE updated for M3.
 
 ## M2 deliverables
 
@@ -23,7 +76,7 @@ Last updated: **2026-12-31** — M2 dictation loop & bubble complete; M3 next.
   mono float32, 640-sample (40 ms) chunks with RMS level; nonisolated realtime tap callback;
   microphone opened only while dictating; config-change interruption surfaces an error; stop/cancel
   discards audio. QA-only `FileAudioSource` via `TINYFLOW_AUDIO_FILE` / `--audio-file` feeds a
-  16 kHz WAV in real time + 7 s silence through the same loop.
+  16 kHz WAV in real time + 7 s silence through the same loop (M3 added sequence + 0.3 s lead).
 - **Streaming decode (`Decoder.swift`):** `StreamUpdate` + `DecoderStream` (`push`, `finish`,
   context) built on `TinyASRSession` + `Transcript`; M0 CLI unchanged.
 - **Dictation loop (`DictationController.swift`):** main-actor state machine
@@ -54,6 +107,15 @@ Last updated: **2026-12-31** — M2 dictation loop & bubble complete; M3 next.
 - **Docs:** README, PLAN, ARCHITECTURE updated for M2.
 
 ## Measurements (Apple M4, arm64, release)
+
+### M3 app measurements
+
+| Metric | Result |
+| :--- | :--- |
+| App bundle size (`build/TinyFlow.app`, M3) | 10,034,945 B (~9.57 MiB; M2 was 9,890,769 B; includes runtime models 7,456,237 B, icon 281,656 B, executable) |
+| App executable (`TinyFlowMac`, M3) | 2,243,456 B (~2.14 MiB; M2 was 2,099,280 B) |
+| Idle app with bubble visible, no window, no model loaded | 44,432 KiB RSS, 0.0% CPU sample (M2: 44,528 KiB / 0.0%) |
+| Unit tests | 54/54 passing (`swift test`) |
 
 ### M2 app measurements
 
@@ -98,6 +160,61 @@ Last updated: **2026-12-31** — M2 dictation loop & bubble complete; M3 next.
 Measurement notes: RTF = decode wall seconds ÷ audio seconds from `tinyflow-cli decode` after
 model load (chunk=800, beam=4, 4 performance-core threads). RSS is `/usr/bin/time -l` for CLI and
 `ps`/`top` for the app. Packs and test audio are local cache/build only and never committed.
+
+## M3 verification evidence
+
+Automated: **54/54 unit tests** (`swift test`): existing M0–M2 suites plus `UtteranceTests` (18:
+commands/aliases, replacement literal/regex/escapes/`$`/invalid rules, terminal cleanup/dotfiles,
+terminal bundle IDs, filler EN/AR ambiguity/real words/dotfiles/disabled/literal, terminal filler
+stripping, `back space` alias), `InsertedBufferTests` (5: spacing/undo/delete-word/backspace/
+clear), `BubblePlacementTests` (3: screen selection, bubble clamp, caption flip/clamp across
+displays), and `PreferencesTests` terminal-mode default false. `scripts/ci.sh` green (tests,
+release build, bundle/sign, LSUIElement, microphone usage description, resources, no-network
+source scan + `otool -L` check).
+
+Behaviour verified on the built `TinyFlow.app` using the proof hosts (`/tmp/tfproof/host` and
+`/tmp/tfproof/host3`, with NSTextField/NSTextView/NSSecureTextField/custom AX view), driven by
+synthetic mouse/keyboard events and checked through host JSON/AX/pasteboard/logs/screenshots:
+
+| Scenario | Verified behaviour |
+| :--- | :--- |
+| Target guard — editor change while listening | host3 text view focused, `en.wav` started; control switched focus to second text view at 1.0 s → log `target guard: editor changed (frame=301,761,578x188 -> frame=301,1011,578x128)`, `dictation cancelled`, host untouched, caption “Editor changed. Nothing inserted.” |
+| Target guard — secure field at start | Secure host field focused, tap bubble → `dictation blocked: secure text field rejected (fail closed)`, no dictation started, secure field empty |
+| Target guard — secure switch during finalization | host3 text focused; ✓ clicked then focus switched to secure field before decode finished → `processed text(chars=70)`, `insert rejected: secure text field rejected (fail closed); saved 70 chars to Last dictation`; host unchanged; status-menu Copy Last Dictation copied the 70-char transcript |
+| AX settable precheck + clipboard fallback/restore | Custom AX element claims `AXTextField` role but ignores `AXSelectedText` writes; menu automatic insert logged `clipboard OK (AX insertion failed; pasted clipboard fallback)`, fallback host received the proof phrase, clipboard restored to `KEEP-ME`; clipboard-only on NSTextView inserted phrase and restored clipboard |
+| NSTextView target stability | Target guard no longer false-cancels on NSTextView after metadata/frame matching fix; dictation inserted into host3 text view |
+| Terminal mode + replacements | `voice.terminal=true`, `voice.replacements="quick brown => fast red"`, `en.wav` → `processed text(chars=66) terminal=true fillers=true`; host received `the fast red fox jumps over the lazy dog, today is a beautiful day` (lowercase, trailing period dropped, replacement applied) |
+| Filler removal | `um.wav` ASR raw `I think, ah, we should go...`; fillers on → `I think, we should go...` (24 chars); fillers off → raw 28-char text |
+| Commands disabled | `voice.commands=false`, `new_line.wav` → `processed text(chars=9)`, host received literal `New line.` (not a newline) |
+| Delete word / own-text safety | After TinyFlow insertion, `delete_word.wav` → `processed deleteWord` → `command deleteWord executed`, word removed; with host initial `PREEXISTING` and no TinyFlow insertion → `command deleteWord: nothing to delete`, `PREEXISTING` unchanged |
+| Backspace alias | `en.wav` inserted 70 chars; `backspace.wav` ASR “Back space.” → `processed backspace` → `command backspace executed`; host trailing `.` removed |
+| Undo / delete that | `en.wav` then `delete_that.wav` → `processed undoLast` → `command undoLast executed`; host text cleared |
+| Select all / copy / cut / paste | `en.wav`, `select_all.wav`, `cut_that.wav`, `paste_that.wav` → `command selectAll`, `command cut`, `command paste` executed; host cleared by cut then restored 70-char text by paste; clipboard held document text |
+| Press enter / punctuation | Earlier M3 sequence verified comma, period, enter/newline commands; `enter` tracks newline in buffer |
+| Consecutive spacing | Two dictations into same field → second insert log `prefix=1`, host `day. The ...` with automatic space; buffer resets on target change |
+| Recording cap | `TINYFLOW_MAX_RECORDING_SECONDS=2` with `en.wav` → `recording limit reached`, `processed text(chars=37)`, `recording limit: saved 37 chars to Last dictation`; host untouched; Copy Last Dictation clipboard `[The quick brown fox jumps over the...]` |
+| Bubble drag & persistence | Dragged idle bubble (2482,1295) → (2281,1196); saved `bubble.x=2281 bubble.y=190`; relaunch restored exact bounds (2281,1196) |
+| Offline / CI | `scripts/ci.sh` green: 54 tests, no-network source scan + `otool -L` framework check, bundle/sign checks |
+
+## Bugs found and fixed during M3
+
+- **NSTextView AX wrapper mismatch:** `CFEqual` on the system-wide focused element returned false
+  for the same `NSTextView` across lookups, causing false `target guard: editor changed` aborts.
+  Fixed by capturing `AXIdentifier` + on-screen frame metadata and accepting metadata-identical
+  targets when `CFEqual` differs; frames still distinguish two text areas in the same window.
+- **False AX success on custom AX elements:** a custom view exposing `AXTextField` role but no
+  setter ignored `kAXSelectedTextAttribute` while `AXUIElementSetAttributeValue` returned
+  `.success`, so automatic insertion silently did nothing. Fixed by requiring
+  `AXUIElementIsAttributeSettable(kAXSelectedTextAttribute)` first; non-settable targets now use
+  clipboard + ⌘V fallback (verified custom view received proof text and clipboard restored).
+- **Short command ASR truncation:** TinyASR decoded short `say` command clips as empty without
+  silence padding; CLI sweep showed 0.3 s leading silence works across 0.3–7 s tails. Fixed
+  `FileAudioSource` to prepend 0.3 s silence and allow tail override (default 7 s stays).
+- **“Back space” ASR spacing:** `say` fixture for “backspace” decoded as “Back space.”; added a
+  `back space` alias for the backspace command (verified end-to-end) and normalized punctuation.
+- **Own-text note accuracy:** Voice settings text clarified that delete-that/delete-word/backspace
+  only touch TinyFlow-inserted text while clear-all/select-all/cut/paste act on the field as
+  spoken.
 
 ## M2 verification evidence
 
@@ -149,35 +266,42 @@ driven by synthetic mouse/keyboard events and checked through host JSON/AX/paste
 - **LID failure fallback:** falls back to latest/fixed ready language consistently with the Android
   spec; caption transient timer added to common run loop mode.
 
-## Known limitations / notes (M2)
+## Known limitations / notes (as of M3)
 
-- M2 ends at insertion via the existing M0/M1 `Inserter`; M3 adds single-use target guards and
-  post-processing (`Utterance`: fillers, replacements, terminal cleanup, commands).
-- The realtime audio tap converter does small allocations and `Array.removeFirst` on residual
-  chunks; measured CPU was low (~2.2% sample) but this can be moved to a lock-free ring buffer in
-  M4 hardening.
-- Idle unload frees TinyASR/TinyLID (log confirmed, next dictation reloads), but native allocator
-  RSS retention was observed (172,320 → 170,080 KiB after unload).
-- Context biasing is wired and verified through `contextChars`; no accuracy evaluation with custom
-  vocabulary was run in M2.
-- Hotkey is fixed at `⌃⌥Space`; configurable rebinding UI and keyboard event-tap hold-to-talk
-  (Input Monitoring) are deferred.
-- Auto language is chosen once at utterance start; live language switching mid-utterance (Android
-  `switchSeq`) is not implemented.
-- 5-minute recording cap and clearing Last dictation on new dictation/app switch remain for
-  M3/M4 lifecycle polish; 2-minute Last dictation expiry, idle model unload and no-mic-at-idle are
-  in place.
-- Multi-display/full-screen bubble placement is configured (`canJoinAllSpaces`,
-  `fullScreenAuxiliary`, clamped to visible frame) but was only exercised on the single-display
-  test setup.
-- TCC permissions are not granted to the ad-hoc app bundle in automated runs; direct-launched QA
-  inherited Terminal permissions, while `open`-launched app correctly showed the permission caption.
+- **Manual app matrix is still small.** Insertion was verified against native `NSTextField` /
+  `NSTextView`, a secure field and a custom AX view; Electron/VS Code, Termius and Safari were not
+  tested yet. Custom editors that claim a text role but report `AXSelectedText` non-settable use
+  the clipboard + ⌘V fallback; if an app rejects/ignores the paste too, the transcript is in Last
+  dictation.
+- **Target guard trade-offs:** identity uses pid, role/subrole, editability, `AXIdentifier` and
+  on-screen frame. Moving/resizing the window or losing focus while listening cancels fail-closed.
+  The 1.2 s finalization retry path for a transient “no focused element” is implemented and the
+  rejection path is verified end-to-end, but the transient-recovery branch was not separately
+  exercised against a host that returns `.noFocusedElement` briefly.
+- **Command ASR jitter:** short `say`-generated command fixtures sometimes decode empty/flaky
+  depending on padding/voice rate; 0.3 s leading silence + tail and `back space` alias address the
+  observed cases. Other command aliases match Android's literal list; there is no fuzzy matching.
+- **Command scope:** delete-that, delete-word and backspace only touch TinyFlow-inserted text;
+  clear-all, select-all, copy, cut and paste act on the field as spoken (matching Android). A
+  secure/non-editable/changed target is still rejected before command execution.
+- **Recording cap and terminal detection:** cap is fixed at 5 minutes (QA override only); terminal
+  detection covers the listed terminal bundle IDs, so unknown terminal forks need **Terminal mode
+  everywhere**.
+- **Last dictation:** memory-only 2 minutes, cleared on new dictation; intentionally not cleared on
+  app switch so a transcript rejected by a secure field remains copyable from the menu after
+  switching apps.
+- **Placement:** multi-display/full-screen clamping math is covered by unit tests, and drag/relaunch
+  persistence was verified; physical multi-monitor/full-screen placement was still only exercised
+  on the single-display test setup.
+- **M2 residuals:** realtime audio converter does small allocations / `Array.removeFirst` on
+  residual chunks (~2.2% CPU sample); idle unload frees models but native allocator retains RSS
+  (172,320 → 170,080 KiB observed); context biasing is wired/logged but no accuracy evaluation
+  with custom vocabulary; hotkey is fixed at `⌃⌥Space` (rebinding UI and keyboard event-tap
+  hold-to-talk with Input Monitoring deferred); auto language is chosen once at utterance start;
+  ad-hoc bundle lacks TCC grants in automated `open`-launched runs.
 
-## Next: M3 — Insertion & post-processing
+## Next: M4 — Hardening & distribution
 
-From PLAN.md: Accessibility insertion and clipboard fallback/restore; secure-field fail-closed;
-single-use target guards (app + field identity, fail closed on editor/focus change, brief
-finalization retry, rejected text to Last dictation); track only own inserted text for
-spacing/delete commands; port `Utterance` (fillers, replacements, terminal cleanup, commands where
-reliable) with Swift unit tests mirroring Android behaviour; multi-display/Spaces positioning;
-polish.
+From PLAN.md: crash/edge-case checks, memory/CPU profiling, local CI green; manual insertion app
+matrix (native AppKit, Electron/VS Code, Termius, Safari); README/install docs; sign/notarize if
+Developer ID available; DMG + SHA-256; tag/release. Do not commit build artifacts.

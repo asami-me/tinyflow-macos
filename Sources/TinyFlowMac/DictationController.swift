@@ -538,17 +538,28 @@ final class DictationController {
     private(set) var activeAuto = false
     private var generation: UInt64 = 0
     private var idleUnloadTimer: Timer?
+    private var maxRecordingTimer: Timer?
+    private(set) var lastFinishWasLimit = false
 
     init(preferences: Preferences, engineGuard: EngineGuard) {
         self.preferences = preferences
         self.engineGuard = engineGuard
         let args = CommandLine.arguments
-        var audioFile = ProcessInfo.processInfo.environment["TINYFLOW_AUDIO_FILE"]
-        if audioFile?.isEmpty == true { audioFile = nil }
-        if let index = args.firstIndex(of: "--audio-file"), index + 1 < args.count {
-            audioFile = args[index + 1]
+        let environment = ProcessInfo.processInfo.environment
+        var audioPaths: [String] = []
+        if let sequencePath = environment["TINYFLOW_AUDIO_SEQUENCE"], !sequencePath.isEmpty,
+           let contents = try? String(contentsOfFile: sequencePath, encoding: .utf8) {
+            audioPaths = contents.split(separator: "\n")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
         }
-        fileSource = audioFile.map { FileAudioSource(path: $0) }
+        if audioPaths.isEmpty, let audioFile = environment["TINYFLOW_AUDIO_FILE"], !audioFile.isEmpty {
+            audioPaths = [audioFile]
+        }
+        if let index = args.firstIndex(of: "--audio-file"), index + 1 < args.count {
+            audioPaths = [args[index + 1]]
+        }
+        fileSource = audioPaths.isEmpty ? nil : FileAudioSource(paths: audioPaths)
         capture.onInterruption = { [weak self] message in
             self?.failAndReset(message)
         }
@@ -557,21 +568,41 @@ final class DictationController {
         }
     }
 
+    /// Validate pack/permission prerequisites without opening the microphone or changing phase.
+    func preflight() -> Bool {
+        if let error = startPreconditionError() {
+            failAndReset(error)
+            return false
+        }
+        return true
+    }
+
+    private func startPreconditionError() -> String? {
+        guard buildConfig() != nil else {
+            return "Import a language pack in TinyFlow → Languages & Packs first."
+        }
+        if fileSource == nil, !MicrophonePermission.isAuthorized {
+            return AudioCaptureError.permissionDenied.description
+        }
+        return nil
+    }
+
     /// Start microphone capture + streaming decode. Returns false and reports an error if prerequisites fail.
     @discardableResult
     func start() -> Bool {
         guard phase == .idle else { return false }
         guard preferences.enabled else { return false }
+        if let error = startPreconditionError() {
+            failAndReset(error)
+            return false
+        }
         guard let config = buildConfig() else {
             failAndReset("Import a language pack in TinyFlow → Languages & Packs first.")
             return false
         }
         let source: any DictationAudioSource = fileSource ?? capture
-        if fileSource == nil, !MicrophonePermission.isAuthorized {
-            failAndReset(AudioCaptureError.permissionDenied.description)
-            return false
-        }
         cancelIdleUnloadTimer()
+        lastFinishWasLimit = false
         generation &+= 1
         let id = generation
         activeLanguage = config.fixedLanguage
@@ -585,6 +616,7 @@ final class DictationController {
                 engine.push(id: id, samples: samples, level: level)
             }
         } catch {
+            cancelRecordingLimit()
             generation &+= 1
             activeSource = nil
             engine.cancel(id: id)
@@ -595,12 +627,37 @@ final class DictationController {
             delegate?.dictationDidFail(self, message: message)
             return false
         }
+        scheduleRecordingLimit()
         log?("dictation started (auto=\(config.detectAuto), autoFinish=\(config.autoFinish), contextChars=\(config.context.count))")
         return true
     }
 
+    private func scheduleRecordingLimit() {
+        maxRecordingTimer?.invalidate()
+        let override = ProcessInfo.processInfo.environment["TINYFLOW_MAX_RECORDING_SECONDS"].flatMap(Double.init)
+        let interval = override.flatMap { $0 > 0 ? $0 : nil } ?? 300
+        let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in
+            Task { @MainActor in self?.recordingLimitReached() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        maxRecordingTimer = timer
+    }
+
+    private func recordingLimitReached() {
+        guard phase == .listening else { return }
+        lastFinishWasLimit = true
+        log?("recording limit reached")
+        finish()
+    }
+
+    private func cancelRecordingLimit() {
+        maxRecordingTimer?.invalidate()
+        maxRecordingTimer = nil
+    }
+
     func finish() {
         guard phase == .listening else { return }
+        cancelRecordingLimit()
         let id = generation
         setPhase(.processing)
         activeSource?.stop(flush: true)
@@ -611,6 +668,7 @@ final class DictationController {
 
     func cancel() {
         guard phase != .idle else { return }
+        cancelRecordingLimit()
         let id = generation
         generation &+= 1
         activeSource?.stop(flush: false)
@@ -623,6 +681,7 @@ final class DictationController {
 
     func unloadModels() {
         if phase != .idle { cancel() }
+        cancelRecordingLimit()
         cancelIdleUnloadTimer()
         engine.unloadModels()
         log?("dictation models unloaded")
@@ -682,6 +741,7 @@ final class DictationController {
             }
         case .finished(let id, let text):
             guard id == generation else { return }
+            cancelRecordingLimit()
             generation &+= 1
             activeSource?.stop(flush: false)
             activeSource = nil
@@ -691,6 +751,7 @@ final class DictationController {
             delegate?.dictationDidFinish(self, text: text)
         case .failed(let id, let message):
             guard id == generation else { return }
+            cancelRecordingLimit()
             generation &+= 1
             engine.cancel(id: id)
             activeSource?.stop(flush: false)
@@ -703,6 +764,7 @@ final class DictationController {
     }
 
     private func failAndReset(_ message: String) {
+        cancelRecordingLimit()
         activeSource?.stop(flush: false)
         activeSource = nil
         if phase != .idle {

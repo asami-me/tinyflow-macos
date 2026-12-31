@@ -37,6 +37,7 @@ final class PreferencesTests: XCTestCase {
         XCTAssertTrue(prefs.commandsEnabled)
         XCTAssertFalse(prefs.autoFinish)
         XCTAssertTrue(prefs.removeFillers)
+        XCTAssertFalse(prefs.terminalMode)
         XCTAssertEqual(prefs.contextWords, "")
         XCTAssertEqual(prefs.replacementRules, "")
         XCTAssertEqual(prefs.selectedLanguage, .en)

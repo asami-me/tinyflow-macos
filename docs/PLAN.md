@@ -1,6 +1,6 @@
 # TinyFlow for macOS — Plan & Build Log
 
-Status: **M0, M1 and M2 complete; M3 next.** Android remains the primary product; macOS is a native companion
+Status: **M0, M1, M2 and M3 complete; M4 (hardening & distribution) next.** Android remains the primary product; macOS is a native companion
 reusing the same offline TinyASR stack and pack format.
 
 **Ownership & license decision:** this is a **new public repo** (`asami-me/tinyflow-macos`) with
@@ -132,15 +132,33 @@ bubble, level waveform, ✕/✓, drag with saved position, two-line two-tone cap
 default `⌃⌥Space` (Finder owns `⌥⌘Space`); 28 unit tests. Verified with `say` audio files and a
 real 48 kHz USB microphone; see STATE.md for evidence and measurements.
 
-### M3 — Insertion & post-processing
+### M3 — Insertion & post-processing (complete)
 Accessibility insertion and clipboard fallback/restore; secure-field fail-closed; track only own
 inserted text for spacing/delete commands; port `Utterance` (fillers, replacements, terminal
 cleanup, commands where reliable) with Swift unit tests mirroring Android behaviour; multi-display/
 Spaces positioning; polish.
 
-### M4 — Hardening & distribution
-Crash/edge-case checks, memory/CPU profiling, local CI green; README/install docs; sign/notarize
-if Developer ID available; DMG + SHA-256; tag/release. Do not commit build artifacts.
+Delivered: single-use `TargetSession` guard with metadata identity (pid, role/subrole,
+editability, `AXIdentifier`, frame), 0.12 s listening monitor and 1.2 s finalization retry;
+`AccessibilityBridge.captureTarget` (fail-closed secure/non-editable/no-trust) and
+`kAXSelectedTextAttribute` settable precheck before AX write so non-settable custom AX elements
+fall back to clipboard + ⌘V with pasteboard restore; rejected text saved to Last dictation;
+`Utterance` (terminal bundle detection + explicit `voice.terminal`, replacement rules with
+literal `$` escaping and regex `$1` templates, conservative EN/AR filler removal, whole-utterance
+commands, `literal` prefix, `back space` ASR alias); `InsertedBuffer` own-text tracking for
+spacing, delete-that/delete-word/backspace; `CommandExecutor` synthetic-key execution for editing
+commands; `BubblePlacement` pure multi-display bubble/caption clamping; 5-minute recording cap
+saving timed-out transcripts to Last dictation; `FileAudioSource` multi-WAV sequence + 0.3 s lead;
+Voice settings **Terminal mode everywhere** checkbox; 54 unit tests (26 new: UtteranceTests,
+InsertedBufferTests, BubblePlacementTests; terminal preference default assertion). Verified end-to-end with
+proof hosts (target change abort, secure start block, secure finalization rejection → Last
+dictation, fallback paste, terminal/replacements/fillers, commands, own-text safety, recording
+cap, drag/persist); see STATE.md for evidence and measurements.
+
+### M4 — Hardening & distribution (next)
+Crash/edge-case checks, memory/CPU profiling, local CI green; manual insertion app matrix
+(native AppKit, Electron/VS Code, Termius, Safari); README/install docs; sign/notarize if
+Developer ID available; DMG + SHA-256; tag/release. Do not commit build artifacts.
 
 ## Known risks / open questions
 
@@ -148,12 +166,14 @@ if Developer ID available; DMG + SHA-256; tag/release. Do not commit build artif
   fallback is clipboard paste. Need a small manual app matrix.
 - **Global hotkey permissions:** Carbon hotkey avoids Input Monitoring for toggle; event-tap
   hold-to-talk needs Input Monitoring. Accessibility permission is required for AX insertion.
-- **NSPanel across Spaces/full-screen and multiple displays:** set collectionBehavior
-  `canJoinAllSpaces`, `fullScreenAuxiliary`, non-activating panel; verify positions.
+- **NSPanel across Spaces/full-screen and multiple displays:** `BubblePlacement` clamps bubble
+  and caption to visible frames across screens in unit tests; physical multi-display/full-screen
+  verification still needs a multi-monitor host.
 - **Audio input formats / Bluetooth devices:** `AVAudioConverter` handles 44.1/48 kHz; verify
   default-device changes and input permission TCC prompt.
-- **No keyboard metadata like Android's `inputType`:** terminal detection on macOS must use
-  frontmost app bundle ID or an explicit setting; do not overreach.
+- **No keyboard metadata like Android's `inputType`:** terminal detection uses the frontmost
+  app bundle ID (known terminal bundle list) or the explicit Terminal mode setting; unknown
+  terminal forks need the explicit setting.
 - **Notarization:** clean sharing with family needs Apple Developer ID Application certificate;
   current machine has Apple Development only. Build/verify locally first.
 - **Model/pack licensing:** TinyASR Apache-2.0; verify model pack/model licenses before bundling
