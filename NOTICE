@@ -1,0 +1,43 @@
+TinyFlow for macOS — third-party notices
+========================================
+
+This project is an original Swift/AppKit implementation for macOS, licensed
+under GPL-3.0-or-later (see LICENSE). It implements TinyFlow's product
+behaviour and reuses only the Apache-2.0 TinyASR engine, API headers,
+runtime models and language-pack format.
+
+TinyASR
+-------
+Engine: https://github.com/dkaraush/tinyasr
+Pinned source revision: c2e03f26442ab2e4b9e14c3919a85eede2f86d84
+Models: https://huggingface.co/TelegramMessenger/TinyASR
+Pinned Hugging Face revision: 0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239
+
+TinyASR is licensed under the Apache License, Version 2.0. The full license
+text is in third_party/TinyASR-LICENSE.txt and is bundled with the app at
+Contents/Resources/ThirdParty/TinyASR-LICENSE.txt.
+
+Vendored public C API headers (Sources/CTinyASR/include/tinyasr.h and
+tinylid.h) are unmodified copies from the pinned TinyASR revision.
+
+Bundled runtime models (Apache-2.0), staged at build time and verified against
+pinned sizes and SHA-256 values before bundling:
+  - silero_vad.onnx
+  - tinypar.tpar
+  - tinylid.bin
+
+Language packs (.tzf.gz) are not bundled or fetched by the app. Users download
+them in a browser and import them through the file picker; the app verifies
+size and SHA-256 before use.
+
+Behaviour and UX references
+---------------------------
+TinyFlow for Android (GPL-3.0-or-later; an independent fork by asami-me of
+apowaf/TinyFlow) was used as a behavioural specification only. No Kotlin, Java,
+C or JNI implementation source was copied; the Swift/AppKit code here is
+written fresh.
+
+Voice editing command ideas, rewrite rules and the offline pack-import flow are
+acknowledged to Kõnele (https://github.com/Kaljurand/K6nele, Apache-2.0) and
+Lysan (https://github.com/jimskin03/lysan, GPL-3.0), as credited by the Android
+project. No HeliBoard source is included.

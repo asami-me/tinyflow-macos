@@ -1,0 +1,33 @@
+# SwiftPM / build outputs
+.build/
+build/
+.swiftpm/
+*.xcodeproj
+xcuserdata/
+
+# Runtime-downloaded language packs and staged models (never committed)
+*.tzf
+*.tzf.gz
+*.onnx
+*.tpar
+tinylid.bin
+build/downloads/
+
+# Generated test audio / recordings
+*.pcm
+*.wav
+*.aiff
+
+# Signing material and secrets
+.env
+.env.*
+*.p12
+*.cer
+*.mobileprovision
+*.provisionprofile
+*.keystore
+
+# OS / editor metadata
+.DS_Store
+*.swp
+*~
