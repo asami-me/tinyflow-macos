@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Microphone capture: AVAudioEngine tap -> AVAudioConverter -> 16 kHz mono float chunks (640 samples = 40 ms).
+// The engine is started only while dictating and stopped immediately on finish/cancel.
+
+@preconcurrency import AVFoundation
+import Foundation
+import TinyFlowCore
+
+enum AudioCaptureError: Error, CustomStringConvertible {
+    case permissionDenied
+    case noInputDevice
+    case converterUnavailable
+    case engineStartFailed(String)
+
+    var description: String {
+        switch self {
+        case .permissionDenied: return "Microphone permission required. Open TinyFlow → Permissions."
+        case .noInputDevice: return "No microphone input device available."
+        case .converterUnavailable: return "Could not configure audio conversion."
+        case .engineStartFailed(let reason): return "Microphone unavailable: \(reason)"
+        }
+    }
+}
+
+private final class ConversionInput: @unchecked Sendable {
+    private let buffer: AVAudioPCMBuffer
+    private var consumed = false
+
+    init(_ buffer: AVAudioPCMBuffer) {
+        self.buffer = buffer
+    }
+
+    func take() -> AVAudioPCMBuffer? {
+        guard !consumed else { return nil }
+        consumed = true
+        return buffer
+    }
+}
+
+private final class AudioTapProcessor: @unchecked Sendable {
+    typealias ChunkHandler = @Sendable ([Float], Float) -> Void
+
+    private let converter: AVAudioConverter
+    private let targetFormat: AVAudioFormat
+    private let chunkSamples: Int
+    private let onChunk: ChunkHandler
+    private let lock = NSLock()
+    private var residual: [Float] = []
+    private var stopped = false
+
+    init(targetFormat: AVAudioFormat, converter: AVAudioConverter, onChunk: @escaping ChunkHandler) {
+        self.converter = converter
+        self.targetFormat = targetFormat
+        self.chunkSamples = 640
+        self.onChunk = onChunk
+    }
+
+    func process(_ buffer: AVAudioPCMBuffer) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !stopped else { return }
+        let ratio = targetFormat.sampleRate / buffer.format.sampleRate
+        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 128
+        guard capacity > 0,
+              let out = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: capacity) else { return }
+        var error: NSError?
+        let input = ConversionInput(buffer)
+        let status = converter.convert(to: out, error: &error) { _, outStatus in
+            guard let next = input.take() else {
+                outStatus.pointee = .noDataNow
+                return nil
+            }
+            outStatus.pointee = .haveData
+            return next
+        }
+        guard status != .error, out.frameLength > 0, let channel = out.floatChannelData?[0] else { return }
+        residual.append(contentsOf: UnsafeBufferPointer(start: channel, count: Int(out.frameLength)))
+        while residual.count >= chunkSamples {
+            let chunk = Array(residual.prefix(chunkSamples))
+            residual.removeFirst(chunkSamples)
+            emitLocked(chunk)
+        }
+    }
+
+    func stop(flush: Bool) {
+        lock.lock()
+        stopped = true
+        let pending = residual
+        residual.removeAll()
+        lock.unlock()
+        if flush, !pending.isEmpty {
+            emit(pending)
+        }
+    }
+
+    private func emitLocked(_ chunk: [Float]) {
+        emit(chunk)
+    }
+
+    private func emit(_ chunk: [Float]) {
+        guard !chunk.isEmpty else { return }
+        var sum: Float = 0
+        for sample in chunk { sum += sample * sample }
+        let rms = sqrt(sum / Float(chunk.count))
+        let level = min(1, max(0, rms * 32_768 / 4_500))
+        onChunk(chunk, level)
+    }
+}
+
+@MainActor
+protocol DictationAudioSource: AnyObject {
+    var onInterruption: ((String) -> Void)? { get set }
+    func start(onChunk: @escaping AudioCapture.ChunkHandler) throws
+    func stop(flush: Bool)
+}
+
+@MainActor
+final class AudioCapture: DictationAudioSource {
+    typealias ChunkHandler = @Sendable ([Float], Float) -> Void
+
+    private let engine = AVAudioEngine()
+    private var processor: AudioTapProcessor?
+    private var configObserver: NSObjectProtocol?
+    private var running = false
+    private var startedAt: TimeInterval = 0
+    var onInterruption: ((String) -> Void)?
+
+    var isRunning: Bool { running }
+
+    func start(onChunk: @escaping ChunkHandler) throws {
+        stop(flush: false)
+        guard MicrophonePermission.isAuthorized else { throw AudioCaptureError.permissionDenied }
+        let input = engine.inputNode
+        let format = input.inputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            throw AudioCaptureError.noInputDevice
+        }
+        guard let target = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false),
+            let converter = AVAudioConverter(from: format, to: target)
+        else { throw AudioCaptureError.converterUnavailable }
+
+        let tapProcessor = AudioTapProcessor(
+            targetFormat: target, converter: converter, onChunk: onChunk)
+        processor = tapProcessor
+        input.installTap(onBus: 0, bufferSize: 1024, format: format, block: Self.makeTapBlock(tapProcessor))
+
+        do {
+            engine.prepare()
+            try engine.start()
+        } catch {
+            input.removeTap(onBus: 0)
+            tapProcessor.stop(flush: false)
+            processor = nil
+            throw AudioCaptureError.engineStartFailed(error.localizedDescription)
+        }
+        running = true
+        startedAt = ProcessInfo.processInfo.systemUptime
+        configObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.handleConfigurationChange() }
+        }
+    }
+
+    func stop(flush: Bool = false) {
+        if running || processor != nil {
+            engine.inputNode.removeTap(onBus: 0)
+            engine.stop()
+            engine.reset()
+            processor?.stop(flush: flush)
+            processor = nil
+            running = false
+        }
+        if let observer = configObserver {
+            NotificationCenter.default.removeObserver(observer)
+            configObserver = nil
+        }
+    }
+
+    /// Built in a nonisolated context so the realtime audio thread never invokes a MainActor-isolated closure.
+    private nonisolated static func makeTapBlock(
+        _ processor: AudioTapProcessor
+    ) -> (AVAudioPCMBuffer, AVAudioTime) -> Void {
+        return { buffer, _ in
+            processor.process(buffer)
+        }
+    }
+
+    private func handleConfigurationChange() {
+        // Ignore the notification fired while starting/settling.
+        guard running, ProcessInfo.processInfo.systemUptime - startedAt > 0.4 else { return }
+        stop(flush: false)
+        onInterruption?("Audio input changed. Check your microphone and try again.")
+    }
+}
+
+/// QA source: feeds a 16 kHz mono WAV/PCM file through the same streaming dictation loop in real time,
+/// followed by 7 s of silence so auto-finish can be exercised without microphone hardware.
+@MainActor
+final class FileAudioSource: DictationAudioSource {
+    var onInterruption: ((String) -> Void)?
+    private let path: String
+    private var samples: [Float] = []
+    private var offset = 0
+    private var timer: Timer?
+    private var handler: AudioCapture.ChunkHandler?
+
+    init(path: String) {
+        self.path = path
+    }
+
+    func start(onChunk: @escaping AudioCapture.ChunkHandler) throws {
+        let audio = try AudioLoader.load(path: path)
+        samples = audio.samples + [Float](repeating: 0, count: 7 * 16_000)
+        offset = 0
+        handler = onChunk
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.tick() }
+        }
+        tick()
+    }
+
+    func stop(flush: Bool) {
+        timer?.invalidate()
+        timer = nil
+        handler = nil
+        samples = []
+        offset = 0
+    }
+
+    private func tick() {
+        guard offset < samples.count else {
+            timer?.invalidate()
+            timer = nil
+            return
+        }
+        let end = min(offset + 640, samples.count)
+        let chunk = Array(samples[offset..<end])
+        offset = end
+        var sum: Float = 0
+        for sample in chunk { sum += sample * sample }
+        let rms = chunk.isEmpty ? 0 : sqrt(sum / Float(chunk.count))
+        let level = min(1, max(0, rms * 32_768 / 4_500))
+        handler?(chunk, level)
+    }
+}

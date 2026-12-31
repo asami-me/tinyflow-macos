@@ -1,6 +1,6 @@
 # TinyFlow for macOS — Plan & Build Log
 
-Status: **M0 and M1 complete; M2 next.** Android remains the primary product; macOS is a native companion
+Status: **M0, M1 and M2 complete; M3 next.** Android remains the primary product; macOS is a native companion
 reusing the same offline TinyASR stack and pack format.
 
 **Ownership & license decision:** this is a **new public repo** (`asami-me/tinyflow-macos`) with
@@ -42,7 +42,7 @@ no window clutter, no cloud, no keyboard replacement:
 | Language packs | Same `.tzf.gz` files/hashes and pinned Hugging Face revision `0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239`; stored under `~/Library/Application Support/TinyFlow/Models/<REV>/`; import via `NSOpenPanel` + gunzip + SHA-256 |
 | Capture | `AVAudioEngine` microphone tap → `AVAudioConverter` → 16 kHz mono float32; no mic at idle |
 | Threading | Dedicated high-QoS serial queue for inference; TinyASR threads set to performance-core count (`hw.perflevel0.physicalcpu`, 4 on this Mac) |
-| Hotkey | Configurable global hotkey via Carbon `RegisterEventHotKey` (default `⌥⌘Space`) for hands-free toggle; bubble press-and-hold works without Input Monitoring. Keyboard hold-to-talk via event tap is optional later |
+| Hotkey | Global hotkey via Carbon `RegisterEventHotKey`, default `⌃⌥Space` (changed from `⌥⌘Space`, which macOS Finder reserves for search) for hands-free toggle; bubble press-and-hold works without Input Monitoring. Configurable key-binding UI deferred; keyboard hold-to-talk via event tap is optional later |
 | Insertion | Accessibility API focused element role/subrole/editability; `kAXSelectedTextAttribute` insertion; fail closed on secure/non-text fields; clipboard+⌘V fallback and restore; fallback Last dictation |
 | License / repo | **GPL-3.0-or-later**, new public repo (own git history; not a GitHub fork), fresh Swift code, TinyASR Apache-2.0 notices preserved |
 | Distribution | Local: ad-hoc/Apple Development signed `.app`; friends/family: Developer ID Application + notarized DMG (current machine has only Apple Development cert) |
@@ -56,11 +56,14 @@ Package.swift
 Sources/
   CTinyASR/              # vendored public tinyasr.h / tinylid.h headers (Apache-2.0) + linker flags
   TinyFlowCore/          # pure Swift: Language/PackCatalog, Models/PackStore, Transcript,
-                         # AudioLoader, InsertionPolicy (unit-testable, no AppKit)
+                         # AudioLoader, InsertionPolicy, LiveCaption tail/two-tone math
   TinyFlowASR/           # Swift bridge: TinyASRModel/Session, Decoder, LanguageDetector
   TinyFlowMac/           # AppKit shell: status item/menu, settings window (General,
                          # Languages & Packs, Voice, Permissions), permissions helpers,
-                         # AX/clipboard insertion, AppModel, Last dictation UI
+                         # AX/clipboard insertion, AppModel, Last dictation UI,
+                         # AudioCapture (AVAudioEngine→AVAudioConverter), DictationController,
+                         # BubbleView/BubbleController (NSPanel bubble + two-tone caption),
+                         # HotKeyManager (Carbon)
   tinyflow-cli/          # offline CLI: info, import-pack, decode, lid, hold
 Tests/TinyFlowCoreTests/
 scripts/
@@ -112,10 +115,22 @@ memory-only 2-minute Last dictation with Copy/Dismiss; 24 unit tests; CI expande
 microphone usage description, bundle/signing and no-network invariants. See STATE.md for M1
 verification evidence and measurements.
 
-### M2 — Dictation loop & bubble
+### M2 — Dictation loop & bubble (complete)
 AVAudioEngine capture/resampling; streaming decoder with partials; `NSPanel` bubble + caption;
 hold/tap gestures; global hotkey; auto-language TinyLID; context biasing; optional auto-finish;
 idle unload; cancellation/error handling; test with `say` and microphone.
+
+Delivered: `AudioCapture` (`AVAudioEngine` tap → `AVAudioConverter` → 16 kHz mono float, 640-sample
+chunks, nonisolated realtime callback, interruption handling); `DecoderStream` + `StreamUpdate`
+for streaming previews/commits/replace events; `DictationController` with serial high-QoS
+`StreamingEngine`, backpressure, decoder cache, EngineGuard, TinyLID cadence (1.5 s first / 0.5 s
+poll / 5 s pre-speech window / 4 s wait / p ≥ 0.5 / 30 s tail / 60 s replay), context biasing,
+optional 6 s auto-finish, 5-minute idle unload, cancel/fail generation guards and Last dictation
+on rejected insertion; `BubbleView` + `BubbleController` (non-activating all-Spaces `NSPanel`
+bubble, level waveform, ✕/✓, drag with saved position, two-line two-tone caption via
+`LiveCaption`, hold/tap gestures with event-timestamp 170 ms threshold); Carbon `HotKeyManager`
+default `⌃⌥Space` (Finder owns `⌥⌘Space`); 28 unit tests. Verified with `say` audio files and a
+real 48 kHz USB microphone; see STATE.md for evidence and measurements.
 
 ### M3 — Insertion & post-processing
 Accessibility insertion and clipboard fallback/restore; secure-field fail-closed; track only own

@@ -9,27 +9,46 @@ GPL Android repo). It reuses only the pinned Apache-2.0 [TinyASR](https://github
 engine, API headers, runtime models and language-pack format; all macOS code is original Swift.
 Licensed **GPL-3.0-or-later**; third-party notices are in [NOTICE](NOTICE).
 
-**Status:** M1 shell & models complete — menu-bar AppKit shell with icon, settings window
-(General / Languages & Packs / Voice / Permissions), permissions onboarding, verified pack import
-+ pack manager, preferences and Last dictation UI. M2 (audio capture, streaming dictation and
-floating bubble) is next.
+**Status:** M2 dictation loop & bubble complete — live microphone dictation, floating bubble with
+two-line two-tone caption, hold/tap/cancel/drag gestures, Carbon global hotkey, auto language
+detection, context biasing, optional auto-finish and idle model unload. M3 (insertion guards &
+post-processing) is next.
 
 **Docs:** [Plan & milestones](docs/PLAN.md) · [Architecture & behaviour spec](docs/ARCHITECTURE.md) ·
 [Project state, measurements & build log](docs/STATE.md)
 
-## What works now (M1)
+## What works now (M2)
 
-- Native `LSUIElement` menu-bar app (no Dock icon), generated app icon, status-item menu with
-  enable/disable toggle, Last dictation copy/dismiss, insertion tests and quit.
-- Programmatic AppKit settings window: **General**, **Languages & Packs**, **Voice**, **Permissions**.
-- Permissions onboarding for Microphone (`AVFoundation` + usage description) and Accessibility
-  (`AXIsProcessTrustedWithOptions`), with System Settings shortcuts. Input Monitoring is not requested.
-- Language picker (94 languages, searchable), browser-downloaded `.tzf.gz` import via `NSOpenPanel`
-  with exact size/SHA-256 verification, auto-detect language checklist, and pack manager
-  (verify / delete / reset speech engine).
-- Preferences in UserDefaults (manual finish default, commands/fillers on, auto-finish off, context
-  words, replacement rules, enable toggle) and memory-only 2-minute Last dictation recovery.
-- Offline M0 CLI still available: `tinyflow-cli info | import-pack | decode | lid`.
+- **Floating bubble:** non-activating `NSPanel` joining all Spaces/full-screen; compact idle
+  circle, expanded recording pill with ✕ / level-reactive waveform / ✓, draggable with remembered
+  position, hidden when disabled.
+- **Two-line live caption:** non-interactive floating pill above/below the bubble showing the
+  newest ~120 characters; committed text in white, in-progress guess in cyan; Arabic RTL works.
+- **Gestures:** press-and-hold ≥170 ms finishes on release (hold-to-talk); a tap starts hands-free
+  and stays recording until ✓ or the hotkey; ✕ cancels; drag moves the bubble.
+- **Global hotkey:** Carbon `RegisterEventHotKey`, default **⌃⌥Space**, toggles hands-free without
+  Input Monitoring or stealing focus. (`⌥⌘Space` is reserved by macOS Finder search, so the
+  original default was changed.) Configurable key-binding UI is deferred.
+- **Audio capture:** `AVAudioEngine` input tap → `AVAudioConverter` → 16 kHz mono float32 in
+  40 ms chunks; microphone opens only while dictating; interruption/config-change errors surface
+  in the caption. Verified with a real 48 kHz USB microphone and `say` playback.
+- **Streaming dictation:** dedicated serial high-QoS inference queue, streaming TinyASR partials
+  throttled to ~80 ms (commits flush immediately), bounded backpressure; final full-context text
+  inserted only on finish.
+- **Auto language (TinyLID):** buffers audio until speech, first check at 1.5 s, polls every
+  0.5 s, accepts p ≥ 0.5 or after a 4 s wait, keeps newest 30 s tail, replays buffered audio into
+  the chosen decoder; falls back safely if TinyLID is unavailable.
+- **Voice options:** context words passed to TinyASR context biasing; optional 6 s transcript
+  inactivity auto-finish (off by default, manual ✓ is default); models unload after 5 minutes
+  idle.
+- **Error/last-dictation handling:** clear caption messages for missing pack, permission, no
+  speech and capture failures; rejected insertion (including secure fields, fail closed) stores
+  the text in memory-only Last dictation for 2 minutes.
+- **M1 shell still included:** `LSUIElement` menu-bar app with icon, menu-bar menu, settings
+  window (General / Languages & Packs / Voice / Permissions), 94-language picker, verified
+  `.tzf.gz` import via `NSOpenPanel`, pack verify/delete/reset, permissions onboarding and Last
+  dictation Copy/Dismiss.
+- **Offline CLI:** `tinyflow-cli info | import-pack | decode | lid | hold`.
 
 ## Build & run
 
@@ -39,11 +58,12 @@ verify/stage the small Apache-2.0 runtime models (from a sibling Android checkou
 Hugging Face revision); no language packs or build artifacts are committed.
 
 ```bash
-./scripts/ci.sh                 # build TinyASR, run 24 unit tests, assemble + sign build/TinyFlow.app
+./scripts/ci.sh                 # build TinyASR, run 28 unit tests, assemble + sign build/TinyFlow.app
 open build/TinyFlow.app         # menu-bar icon (no Dock icon); onboarding window on first run
 ```
 
-To try decoding with generated speech (download a pinned language pack in your browser first):
+Download a language pack in your browser, then import it from **TinyFlow → Languages & Packs**
+(or the CLI below). To try decoding with generated speech:
 
 ```bash
 ./scripts/make-test-audio.sh
@@ -54,6 +74,15 @@ MODELS="$HOME/Library/Application Support/TinyFlow/Models/$REV"
 .build/release/tinyflow-cli decode --models "$MODELS" --language en --audio build/test-audio/en.wav --verbose
 .build/release/tinyflow-cli lid --models "$MODELS" --audio build/test-audio/en.wav --candidates en,ar
 ```
+
+### QA hooks (no effect unless set)
+
+- `TINYFLOW_AUDIO_FILE=/path/16k-mono.wav` (or `--audio-file <wav>`) feeds a 16 kHz WAV through
+  the same streaming dictation loop in real time followed by 7 s of silence, for deterministic
+  bubble/auto-finish/language tests without microphone hardware. Microphone permission is skipped
+  for this QA source only.
+- `TINYFLOW_IDLE_UNLOAD_SECONDS=<n>` shortens the 5-minute idle model unload timer for testing.
+- `TINYFLOW_LOG_FILE=/path/log` appends diagnostic lines (no audio or editor content).
 
 ## Privacy & offline invariants
 

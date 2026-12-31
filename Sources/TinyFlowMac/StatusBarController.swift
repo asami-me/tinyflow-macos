@@ -18,6 +18,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private let clearLastItem: NSMenuItem
     private let permissionSummaryItem: NSMenuItem
     private let resultItem: NSMenuItem
+    var onToggleDictation: (() -> Void)?
+    var onCancelDictation: (() -> Void)?
 
     init(model: AppModel, openWindow: @escaping (SettingsSection) -> Void,
          log: @escaping (String) -> Void) {
@@ -46,6 +48,15 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         enabledItem.target = self
         enabledItem.action = #selector(toggleEnabled)
         menu.addItem(enabledItem)
+
+        let dictationItem = NSMenuItem(
+            title: "Toggle Dictation (⌃⌥Space)", action: #selector(toggleDictation), keyEquivalent: "")
+        dictationItem.target = self
+        menu.addItem(dictationItem)
+        let cancelItem = NSMenuItem(
+            title: "Cancel Dictation", action: #selector(cancelDictation), keyEquivalent: "")
+        cancelItem.target = self
+        menu.addItem(cancelItem)
 
         menu.addItem(.separator())
 
@@ -129,6 +140,14 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         model.preferences.enabled.toggle()
         model.notify()
         log("TinyFlow enabled=\(model.preferences.enabled)")
+    }
+
+    @objc private func toggleDictation() {
+        onToggleDictation?()
+    }
+
+    @objc private func cancelDictation() {
+        onCancelDictation?()
     }
 
     @objc private func copyLastDictation() {

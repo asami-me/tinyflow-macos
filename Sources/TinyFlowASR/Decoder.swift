@@ -4,6 +4,48 @@
 import Foundation
 import TinyFlowCore
 
+public struct StreamUpdate: Sendable {
+    public let preview: String
+    public let committedLength: Int
+    public let eou: Float
+    public let eventKinds: [String]
+}
+
+/// Incremental streaming session: push 16 kHz mono chunks and read live preview/final text.
+public final class DecoderStream {
+    private let session: TinyASRSession
+    private var transcript = Transcript()
+
+    fileprivate init(session: TinyASRSession, context: String) {
+        self.session = session
+        if !context.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            session.setContext(context)
+        }
+    }
+
+    deinit {
+        // TinyASRSession frees the native session in its own deinit.
+    }
+
+    public func push(_ samples: [Float]) throws -> StreamUpdate? {
+        guard let json = session.push(samples) else { return nil }
+        let kinds = try transcript.accept(json)
+        let eou = transcript.takeEou()
+        return StreamUpdate(
+            preview: transcript.preview(),
+            committedLength: transcript.committedLength,
+            eou: eou,
+            eventKinds: kinds)
+    }
+
+    public func finish() throws -> String {
+        guard let json = session.finish() else { throw TinyASRError.missingResult }
+        _ = try transcript.accept(json)
+        _ = transcript.takeEou()
+        return transcript.finalText
+    }
+}
+
 public final class Decoder {
     public let model: TinyASRModel
     public let beam: UInt32
@@ -15,6 +57,11 @@ public final class Decoder {
             paraPath: pack.paraURL.path,
             threads: threads)
         self.beam = beam
+    }
+
+    public func makeStream(language: Language, context: String = "") throws -> DecoderStream {
+        let session = try model.makeSession(language: language.code, beam: beam)
+        return DecoderStream(session: session, context: context)
     }
 
     public func transcribe(

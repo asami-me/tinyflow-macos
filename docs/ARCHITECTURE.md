@@ -40,14 +40,16 @@ These are deliberate constraints. Preserve them when fixing bugs or adding featu
 Sources/CTinyASR/        Vendored Apache-2.0 C headers (tinyasr.h, tinylid.h) + linker flags
 Sources/TinyFlowCore/    Pure Swift, no AppKit: Language/PackCatalog, Models/PackStore
                          (import/verify/delete/installedPacks), Transcript parser, AudioLoader
-                         (16 kHz PCM16/WAV), InsertionPolicy, Preferences (UserDefaults-backed),
-                         LastDictation (memory-only 2 min), EngineGuard (load markers)
+                         (16 kHz PCM16/WAV), InsertionPolicy, LiveCaption (tail/two-tone math),
+                         Preferences (UserDefaults-backed), LastDictation (memory-only 2 min),
+                         EngineGuard (load markers)
 Sources/TinyFlowASR/     Swift bridge: TinyASRModel/Session, Decoder (streaming events),
                          LanguageDetector (TinyLID + Silero VAD)
 Sources/TinyFlowMac/     AppKit LSUIElement shell: status item/menu, settings window
                          (General, Languages & Packs, Voice, Permissions), language picker sheet,
                          permissions helpers, AX insertion, clipboard+⌘V fallback/restore,
-                         AppModel, UIBuilder
+                         AppModel, UIBuilder, AudioCapture, DictationController, BubbleView,
+                         BubbleController, HotKeyManager
 Sources/tinyflow-cli/    Offline developer CLI: info, import-pack, decode, lid, hold
 Tests/TinyFlowCoreTests/ Unit tests for parser, catalog/pack verification, audio, insertion
                          policy, preferences/auto-detect, Last dictation, EngineGuard
@@ -65,7 +67,7 @@ framework. Build outputs and downloaded models/packs are git-ignored.
   byte-for-byte.
 - **Threads:** the model is configured once at load with `tinyasr_set_threads(m, P)` where `P` is
   `hw.perflevel0.physicalcpu` (4 on the M4 test Mac), falling back to active processors. Inference
-  will run on a dedicated high-QoS serial queue (M2).
+  runs on one dedicated `.userInitiated` serial queue (implemented M2).
 - **Load:** `tinyasr_load_file(asr, vad, err)` then `tinyasr_set_para_file(model, para, err)`.
   Runtime files are `silero_vad.onnx`, `tinypar.tpar`, `tinylid.bin` beside the language pack.
 - **Session:** `tinyasr_session_new(model, language, NULL, beam=4, low_cpu=0)`; optional
@@ -87,8 +89,9 @@ framework. Build outputs and downloaded models/packs are git-ignored.
 - **TinyLID:** `tinylid_load` + `tinylid_set_vad` (returns 0 on success), threads set to
   performance cores, then `tinylid_detect(samples, n, "en,ar,...", &lang, &p)`. Input is capped at
   480,000 samples (30 s). M0 CLI detects on a whole clip; the M2 live cadence follows Android's
-  spec: buffering/detecting after 1.5 s, poll every 0.5 s up to 5 s before speech, accept
-  probability ≥ 0.5, wait up to 4 s after a first candidate, keep only the newest 30 s tail.
+  spec (implemented in M2): buffer/detect after 1.5 s, poll every 0.5 s up to 5 s before speech,
+  accept probability ≥ 0.5, wait up to 4 s after a first candidate, keep only the newest 30 s tail
+  and replay up to 60 s of pre-detection audio into the chosen decoder.
 
 ## Models and language packs
 
@@ -106,7 +109,7 @@ framework. Build outputs and downloaded models/packs are git-ignored.
   and SHA-256 → stream-decompress (zlib) while hashing → verify known extracted hash for
   `ar.tzf`/`en-ru-uk.tzf` → atomically install `<pack>.tzf` → write sidecar. `ensureRuntime`
   copies verified runtime files beside packs when missing/wrong. `verifyPack` returns `true`/
-  `false` or `nil` when no checksum is known. Delete/manager UI arrives in M1.
+  `false` or `nil` when no checksum is known. Pack manager UI lives in Languages & Packs (M1).
 - No network API is linked or referenced by app targets.
 
 ## Insertion
@@ -124,16 +127,82 @@ For editable targets, auto mode first calls `AXUIElementSetAttributeValue(elemen
 kAXSelectedTextAttribute, text)`. If that fails, it falls back to `ClipboardInserter`: snapshot
 the pasteboard (all items/types/data), place the text as a transient pasteboard item, post ⌘V via
 `CGEvent`, wait ~180 ms, then restore the original pasteboard. Clipboard-only mode is available for
-proof/testing. Rejections return an explicit reason; M1–M3 add Last dictation (2 min, memory only)
-and the bubble/toast UX. M0 menu-bar actions run inside the bare status-item app.
+proof/testing. Rejections return an explicit reason; rejected real dictation is stored in the
+memory-only 2-minute Last dictation and shown in the caption (M2). Target-identity guards and
+post-processing are M3; M0 menu-bar actions remain available.
 
 ## Audio pipeline
 
 - **M0:** `AudioLoader` reads 16 kHz mono PCM16 `.wav` (RIFF chunks) or raw `.pcm` into float
   samples in `[-1,1]`. `scripts/make-test-audio.sh` generates fixtures with `say` + `afconvert`
   (`LEI16@16000`, mono).
-- **M2 planned:** `AVAudioEngine` input tap → `AVAudioConverter` → 16 kHz mono float; bounded
-  queue; prime capture on press; no microphone open at idle; discard audio on cancel.
+- **M2 implemented:** `AudioCapture` installs an `AVAudioEngine` input tap on the current default
+  input format (e.g. 48 kHz mono), converts with `AVAudioConverter` to 16 kHz mono float32, buffers
+  residual and emits 640-sample (40 ms) chunks with RMS level. The tap callback is built in a
+  nonisolated helper so the realtime audio thread never touches MainActor-isolated code (this
+  crashed before it was fixed — see STATE.md). Capture starts only on press (`AudioCapture` opened
+  on demand; stopped immediately on finish/cancel/fail); `AVAudioEngineConfigurationChange`
+  interrupts recording with a caption error. Cancel discards buffers; finish flushes residual.
+- **QA source:** when `TINYFLOW_AUDIO_FILE=<16k mono WAV>` (or `--audio-file <wav>`) is set,
+  `FileAudioSource` feeds the same chunk handler in real time followed by 7 s of silence for
+  deterministic bubble/auto-finish/LID tests. `TINYFLOW_IDLE_UNLOAD_SECONDS` overrides the idle
+  unload delay for QA. Normal app behaviour is unchanged unless these hooks are set.
+
+## Dictation loop, bubble and hotkey (M2 implemented)
+
+- **Controller (`DictationController`, MainActor):** state machine `idle → listening → processing →
+  idle`. `start()` validates enabled/preferences/pack, microphone permission, increments a
+  generation id, enters `.listening`, queues `engine.begin` and starts the audio source; capture
+  failure invalidates the generation, cancels the engine, returns to idle and reports an error.
+  `finish()` enters `.processing`, stops/flushed capture and queues `engine.finish`. `cancel()`
+  invalidates the generation, stops capture, queues `engine.cancel` and returns to idle. Stale
+  events from old generations are ignored, including after engine failures.
+- **Inference worker (`StreamingEngine`):** owns the serial `.userInitiated` queue, cached
+  `Decoder` per pack path, `LanguageDetector` (TinyLID) and the active `ActiveSession`;
+  `EngineGuard.markLoading/clearLoading` wraps model loads and a blocked guard fails the session.
+  Audio pushes count pending chunks under a lock and fail with “Speech recognition fell behind”
+  if more than 250 chunks (10 s) queue up. The decoder emits streaming previews; partial UI updates
+  are throttled to 80 ms, while committed-length changes flush immediately. Only `stream.finish()`
+  final text is returned for insertion.
+- **Language selection:** fixed mode loads the selected pack immediately. Auto mode builds ordered
+  candidates from ready auto-detect languages (distinct `lidKey`s, selected language first) and
+  buffers audio until TinyLID accepts a language: first check at 24,000 samples (1.5 s), poll every
+  8,000 (0.5 s), rolling 80,000-sample (5 s) pre-speech window, RMS gate
+  200/32768, accept p ≥ 0.5, wait up to 64,000 samples (4 s) after the first candidate, newest
+  480,000 samples (30 s) tail for LID, replay cap 960,000 (60 s). On selection it creates a stream
+  with `preferences.contextWords` as context and replays buffered audio. TinyLID failure or missing
+  candidate falls back to the latest/fixed ready language; a missing pack surfaces a caption error.
+- **Auto-finish / idle unload:** when `voice.autoFinish` is on, the worker tracks transcript
+  activity (preview/committed changes) and finishes after 6 s of inactivity once speech was seen
+  (off by default). After finish/cancel/fail a main-actor timer unloads the decoder + TinyLID after
+  5 minutes (default; QA override above). No audio is captured while idle.
+- **Bubble & caption (`BubbleController`, `BubbleView`, `BubblePanel`/`CaptionPanel`):** two
+  borderless `.nonactivatingPanel` `NSPanel`s (`canBecomeKey=false`, `.floating`, collection
+  behavior `canJoinAllSpaces + fullScreenAuxiliary + ignoresCycle`, `hidesOnDeactivate=false`).
+  Idle bubble 54×54 dark circle with static waveform; recording/processing pill 168×54 with ✕,
+  level-reactive 5-bar waveform (smoothed `max(level, prev*0.72)`), ✓ (recording only) or spinner
+  (processing). Bubble anchor is an `anchorCenter` clamped to `visibleFrame` so expanding near the
+  screen edge does not drift the idle position; dragging updates anchor and saves the idle origin
+  in `UserDefaults` (`bubble.x`, `bubble.y`). Caption is a non-interactive 360×54 panel above the
+  bubble (below if no room), showing the newest 120 characters via `LiveCaption.tail` at a word
+  boundary; committed text is white and in-progress text cyan, aligned by UTF-16
+  `committedLength`. Arabic RTL renders in the same pill. Transient messages (no speech, missing
+  pack, rejected insertion, capture errors) auto-hide after 3.4 s.
+- **Gestures:** idle mouse-down starts dictation immediately (primes capture) and records event
+  timestamp; a press shorter than 170 ms is a tap → hands-free (stays listening until ✓/hotkey);
+  ≥170 ms is hold-to-talk → release finishes. Dragging beyond 6 px cancels an in-progress press
+  and moves the window; dragging the expanded pill/window moves it without cancelling. ✕ cancels
+  (also available while processing); ✓ finishes. Mouse-up hit testing uses explicit button rects.
+  Disabling TinyFlow hides the bubble and cancels active dictation via the AppModel observer.
+- **Hotkey (`HotKeyManager`):** Carbon `RegisterEventHotKey` + `InstallEventHandler` on
+  `GetApplicationEventTarget()`, default **⌃⌥Space** (`controlKey | optionKey`, Space), logging
+  registration success/failure. `⌥⌘Space` was dropped because macOS Finder owns that shortcut
+  (synthetic and real presses opened Finder search instead of toggling). The hotkey toggles
+  hands-free; no Input Monitoring is requested.
+- **Last dictation / errors:** on finish, empty text shows “No speech detected”; insertion
+  rejection (secure field fail-closed, non-editable target, no AX trust) stores the text via
+  `AppModel.setLastDictation` (memory-only 2 min) and shows a caption notice. Insertion uses the
+  M0/M1 `Inserter` path; target-identity guards are M3.
 
 ## Shell, models UI and preferences (M1 implemented)
 
@@ -176,30 +245,31 @@ and the bubble/toast UX. M0 menu-bar actions run inside the bare status-item app
 - **EngineGuard:** `engine_loading` / `engine_blocked` markers under
   `~/Library/Application Support/TinyFlow/`; pack deletion and Reset Speech Engine clear them.
 
-## Planned UX (M2–M3 specs)
+## UX specs (M2 implemented, M3 planned)
 
-- **Floating bubble (M2):** non-activating `NSPanel` joining all Spaces/full-screen
+- **Floating bubble (M2 implemented):** non-activating `NSPanel` joining all Spaces/full-screen
   (`canJoinAllSpaces`, `fullScreenAuxiliary`), compact idle button and expanded pill with ✕ /
   level meter / ✓, separate non-touchable two-line live caption (committed ink + in-progress
   accent), hold/tap/drag gestures.
-- **Dictation loop (M2):** capture and gesture behavior above; hold-to-talk finishes on release;
-  hands-free finishes on ✓ by default; optional 6 s transcript inactivity auto-finish (off by
-  default).
-- **Global hotkey:** Carbon `RegisterEventHotKey` default `⌥⌘Space` toggles hands-free; keyboard
-  hold-to-talk via event tap is optional and would need Input Monitoring.
+- **Dictation loop (M2 implemented):** capture and gesture behavior above; hold-to-talk finishes on
+  release; hands-free finishes on ✓ by default; optional 6 s transcript inactivity auto-finish (off
+  by default).
+- **Global hotkey (M2 implemented):** Carbon `RegisterEventHotKey` default `⌃⌥Space` toggles
+  hands-free; keyboard hold-to-talk via event tap is optional and would need Input Monitoring.
 - **Session/target guards (M3):** one single-use target (app + field identity), fail closed on
   editor change/focus loss; during finalization retry target lookup briefly and keep rejected text
   in Last dictation.
-- **Post-processing (`Utterance`):** terminal-like fields (detected by frontmost app bundle ID or
-  explicit setting on macOS, not Android `inputType`) get trim/lowercase/trailing punctuation
+- **Post-processing (`Utterance`, M3):** terminal-like fields (detected by frontmost app bundle ID
+  or explicit setting on macOS, not Android `inputType`) get trim/lowercase/trailing punctuation
   cleanup preserving dot tokens (`.`, `..`, `.env`); replacement rules `phrase => replacement`
   and `re:pattern => replacement` run next; `literal …` bypasses commands/fillers; conservative
   EN/AR filler removal; whole-utterance commands (new line/paragraph, delete that/undo, delete
   word, backspace, clear all, select all, copy, cut, paste, press enter/send/submit, punctuation).
   Only text TinyFlow itself inserted informs spacing/delete commands. Swift unit tests mirror
   Android's behavior for these rules.
-- **Lifecycle:** unload models after 5 minutes idle; 5-minute recording cap; no audio polling at
-  rest; clear Last dictation after 2 minutes / new dictation / app switch.
+- **Lifecycle:** models unload after 5 minutes idle (M2); no audio polling at rest (M2); Last
+  dictation expires after 2 minutes (M1). 5-minute recording cap and clearing Last dictation on
+  new dictation/app switch remain for M3/M4.
 
 ## Extension points (not implemented)
 
@@ -216,8 +286,9 @@ real accuracy evidence justifies it.
   signing (ad-hoc by default; `TINYFLOW_SIGN_IDENTITY` for a real identity).
 - `scripts/ci.sh`: local gate — unit tests, release build, bundle/sign checks, LSUIElement check,
   missing-resource checks, no-network source scan + `otool -L` framework check, sizes/digests.
-- Tests (`Tests/TinyFlowCoreTests`, 24 tests): transcript event parsing/join/UTF-16/eou/replace,
+- Tests (`Tests/TinyFlowCoreTests`, 28 tests): transcript event parsing/join/UTF-16/eou/replace,
   full catalog integrity + pinned hashes, pack sidecar/fallback verification, import rejection on
   bad size, runtime verification + installed pack listing/deletion, PCM16/WAV loading, insertion
   policy secure/editable/fallback rules, preferences defaults/selection/auto-detect/reconcile,
-  Last dictation expiry/clear, EngineGuard markers/reset.
+  Last dictation expiry/clear, EngineGuard markers/reset, LiveCaption tail/word-boundary/UTF-16
+  committed-length alignment.

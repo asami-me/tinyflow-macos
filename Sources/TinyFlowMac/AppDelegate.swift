@@ -10,6 +10,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let model = AppModel()
     private var statusBar: StatusBarController?
     private var windowController: MainWindowController?
+    private var bubbleController: BubbleController?
+    private var hotKeyManager: HotKeyManager?
     private var probeArguments: [String: String] = [:]
     private var isProbe = false
     private var forcedSection: SettingsSection?
@@ -51,9 +53,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
+        model.dictationController.log = Self.log
         statusBar = StatusBarController(model: model, openWindow: { [weak self] section in
             self?.showWindow(section)
         }, log: Self.log)
+        if !isProbe {
+            bubbleController = BubbleController(model: model, log: Self.log)
+            statusBar?.onToggleDictation = { [weak self] in self?.bubbleController?.toggleHandsFree() }
+            statusBar?.onCancelDictation = { [weak self] in self?.bubbleController?.cancelDictation() }
+            hotKeyManager = HotKeyManager(handler: { [weak self] in
+                Task { @MainActor in self?.bubbleController?.toggleHandsFree() }
+            }, log: Self.log)
+        }
         let trusted = AccessibilityBridge.isTrusted(prompt: false)
         Self.log("menu-bar shell ready; accessibilityTrusted=\(trusted)")
 

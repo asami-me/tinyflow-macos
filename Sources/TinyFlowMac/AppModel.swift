@@ -14,9 +14,16 @@ final class AppModel {
     private var expiryTimer: Timer?
     private var observers: [UUID: () -> Void] = [:]
 
+    lazy var dictationController = DictationController(preferences: preferences, engineGuard: engineGuard)
+
     init(preferences: Preferences = Preferences(), engineGuard: EngineGuard = EngineGuard()) {
         self.preferences = preferences
         self.engineGuard = engineGuard
+        // A leftover loading marker at launch means a previous load died mid-way: pause until Reset Speech Engine.
+        if engineGuard.isLoading {
+            try? engineGuard.markBlocked()
+            engineGuard.clearLoading()
+        }
     }
 
     var store: PackStore { preferences.store }
@@ -111,6 +118,7 @@ final class AppModel {
     }
 
     func resetSpeechEngine() throws {
+        dictationController.unloadModels()
         try engineGuard.reset()
         notify()
     }

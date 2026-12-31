@@ -368,7 +368,7 @@ final class LanguagesPacksViewController: SectionViewController, NSTableViewData
             try model.store.deletePack(name: name)
             verification.removeValue(forKey: name)
             model.preferences.reconcilePacks()
-            try? model.engineGuard.reset()
+            try? model.resetSpeechEngine()
             packsStatusLabel.stringValue = "Deleted \(name)."
             model.notify()
             reload()
