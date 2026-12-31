@@ -29,6 +29,7 @@ public final class DecoderStream {
 
     public func push(_ samples: [Float]) throws -> StreamUpdate? {
         guard let json = session.push(samples) else { return nil }
+        if json == "[]" { return nil }
         let kinds = try transcript.accept(json)
         let eou = transcript.takeEou()
         return StreamUpdate(
@@ -59,8 +60,8 @@ public final class Decoder {
         self.beam = beam
     }
 
-    public func makeStream(language: Language, context: String = "") throws -> DecoderStream {
-        let session = try model.makeSession(language: language.code, beam: beam)
+    public func makeStream(language: Language, context: String = "", lowCpu: Bool = true) throws -> DecoderStream {
+        let session = try model.makeSession(language: language.code, beam: beam, lowCpu: lowCpu)
         return DecoderStream(session: session, context: context)
     }
 

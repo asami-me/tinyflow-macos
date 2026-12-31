@@ -1,6 +1,6 @@
 # Project State, M0–M4 Results & Build Log
 
-Last updated: **2026-12-31** — M4 hardening & distribution complete; v0.1.0 DMG packaged, tagged and released (ad-hoc signed, not notarized).
+Last updated: **2026-12-31** — **v0.2.0** QA review, performance tuning, live language flip, and TinyFlow mobile UI unification complete & verified (ad-hoc signed, not notarized).
 
 ## Current snapshot
 
@@ -8,7 +8,7 @@ Last updated: **2026-12-31** — M4 hardening & distribution complete; v0.1.0 DM
 | :--- | :--- |
 | Public repo | https://github.com/asami-me/tinyflow-macos |
 | License | GPL-3.0-or-later (fresh Swift/AppKit code; Apache-2.0 TinyASR notices preserved) |
-| Status | **M0 · M1 · M2 · M3 · M4 complete — v0.1.0 released (ad-hoc signed, not notarized)** |
+| Status | **v0.2.0 complete & verified (ad-hoc signed, not notarized)** |
 | Milestone doc | [PLAN.md](PLAN.md) · [ARCHITECTURE.md](ARCHITECTURE.md) |
 | Toolchain | macOS 27.3.1 (Apple M4, 16 GB), Xcode 26.3.0, Swift 6.2.4, Cargo 1.100.0, Rust target `aarch64-apple-darwin` |
 | Pinned TinyASR | `c2e03f26442ab2e4b9e14c3919a85eede2f86d84` (Apache-2.0, C API version 10) |
@@ -16,7 +16,45 @@ Last updated: **2026-12-31** — M4 hardening & distribution complete; v0.1.0 DM
 | Unit tests | 63 tests in `Tests/TinyFlowCoreTests`, all passing |
 | Local CI | `./scripts/ci.sh` green (TinyASR build, 63 tests, release build, icon, app bundle/sign, `LSUIElement`, microphone usage string, resources, no-network scan + `otool -L`, DMG packaging check) |
 | App signing | Ad-hoc (`codesign --sign -`); `TINYFLOW_SIGN_IDENTITY` supported for a real identity |
-| Release | `v0.1.0` · `TinyFlow-0.1.0.dmg` 7,833,799 B · SHA-256 `34ba2af463b4771245e3dae281da760ef21ea6caf7ec8ab9412adbc545678ac0` · ad-hoc, **not notarized** (no Developer ID cert) |
+| Release | `v0.2.0` · `TinyFlow-0.2.0.dmg` 7,900,379 B · SHA-256 `268ae388cb4e52c2ce93f487ff1aa6d27d4833113282911f701f31fed9012011` · ad-hoc, **not notarized** (no Developer ID cert) |
+
+## v0.2.0 deliverables (QA audit, engine optimization & mobile UI parity)
+
+- **Shared GCD worker pool & `low_cpu` streaming (`TinyASREngine.swift`, `Decoder.swift`):**
+  switched TinyASR models and TinyLID from per-model thread pools to Apple GCD
+  `DispatchQueue.concurrentPerform` via `tinyasr_set_parallel_for` / `tinylid_set_parallel_for`
+  (zero extra idle threads), defaulted streaming sessions to `lowCpu = true` (greedy live previews,
+  full `beam = 4` on sentence-end and finish), and short-circuited empty `"[]"` JSON chunks.
+  M4 CLI benchmarks (`chunk=640`, `beam=4`): English `en.wav` RTF `0.078 → 0.049` (**20.6×**
+  realtime, 37% faster); Arabic `ar.wav` RTF `0.092 → 0.044` (**22.5×** realtime, 52% faster);
+  21.6 s paragraph `en_para.wav` RTF `0.089 → 0.052` (**19.3×** realtime).
+- **2-pack LRU cache & live language flip (`DictationController.swift`, `Language.swift`, `BubbleController.swift`):**
+  caches up to 2 loaded `Decoder` packs in Auto-detect on ≥6 GB Macs (trimmed via
+  `DispatchSourceMemoryPressure` and 5-min `.common`-mode idle unload), retains up to 60 s of
+  in-memory utterance PCM, and renders a bold **`EN ⇄` / `AR ⇄`** clickable badge on the live
+  caption so clicking flips languages mid-utterance and re-decodes instantly from cache. Also
+  protects hold-to-talk presses from 6 s optional auto-finish.
+- **Audio, gesture & main-thread fixes (`AudioCapture.swift`, `BubbleView.swift`, `AccessibilityInserter.swift`, `ClipboardInserter.swift`, `AppModel.swift`, `AppDelegate.swift`):**
+  reused one `AVAudioPCMBuffer` and replaced `Array.removeFirst(640)` with an $O(1)$ head index
+  (releasing `NSLock` before `onChunk`); deferred idle-press dictation until tap release or 170 ms
+  hold timer so idle bubble drags never trigger mic/AX or false focus errors; replaced main-thread
+  `usleep` retries with `captureTargetAsync(retries: 3)`; made live clipboard restore non-blocking
+  and `changeCount`-guarded (`restoreSynchronously: true` kept for CLI probes); marked Last
+  dictation copies `ConcealedType` and cleared active dictation / Last dictation on screen sleep
+  or session lock.
+- **TinyFlow mobile visual identity (`Theme.swift`, `UIBuilder.swift`, `MainWindowController.swift`,
+  all tab view controllers, `BubbleView.swift`, `StatusBarController.swift`, `make-icon.swift`):**
+  adaptive Light Paper (`#F6F6F1`) / Dark Night (`#101110`) theme with `Ink` (`#1A1B19`) and
+  signature `Lime` (`#DAFA87`) accents, top brand header with `Offline`/`Setup` badge, pill
+  segmented tabs (`Main · Languages · Voice · Permissions`), dark `Ink` hero card with dual-peak
+  Lime `TFWaveArtView` and Lime `TFSwitch`, inline **Try dictation** scratchpad, 2-column Voice
+  commands cheat sheet, circular Lime `✓` permission badges, scrollable cards on every tab, dark
+  squircle floating bubble, three-capsule hands-free recording bar, dedicated hold-to-talk capsule,
+  and matching dark/Lime app & menu-bar icons.
+- **Verification:** `./scripts/ci.sh` green (63/63 tests, no-network scan + `otool -L`, codesign,
+  `TinyFlow-0.2.0.dmg` checksum & read-only mount); Light Mode + Dark Mode screenshots verified
+  across all 4 tabs; live `EN ⇄ → AR ⇄ → EN ⇄` caption flip + Accessibility insertion into inline
+  **Try dictation** verified; idle bubble drag silence and `KEEP-ME-V020` clipboard restore verified.
 
 ## M4 deliverables
 

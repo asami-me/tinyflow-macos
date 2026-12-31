@@ -47,27 +47,27 @@ for variant in variants {
         roundedRect: bounds.insetBy(dx: inset, dy: inset),
         xRadius: s * 0.22, yRadius: s * 0.22)
     let gradient = NSGradient(
-        starting: NSColor(calibratedRed: 0.07, green: 0.56, blue: 0.62, alpha: 1),
-        ending: NSColor(calibratedRed: 0.04, green: 0.25, blue: 0.52, alpha: 1))
+        starting: NSColor(srgbRed: 0x24 / 255.0, green: 0x25 / 255.0, blue: 0x22 / 255.0, alpha: 1),
+        ending: NSColor(srgbRed: 0x14 / 255.0, green: 0x15 / 255.0, blue: 0x13 / 255.0, alpha: 1))
     gradient?.draw(in: shape, angle: -90)
 
-    // Subtle top inner highlight for depth.
+    // Subtle top inner highlight matching TinyFlow's dark charcoal icon identity.
     NSColor.white.withAlphaComponent(0.12).setStroke()
     shape.lineWidth = max(1, s * 0.012)
     shape.stroke()
 
-    let bars: [CGFloat] = [0.32, 0.58, 0.86, 0.56, 0.30]
-    let barWidth = s * 0.07
+    let bars: [CGFloat] = [0.30, 0.58, 0.90, 0.54, 0.30]
+    let barWidth = s * 0.072
     let gap = s * 0.048
     let total = CGFloat(bars.count) * barWidth + CGFloat(bars.count - 1) * gap
     let startX = (s - total) / 2
     for (index, heightFactor) in bars.enumerated() {
-        let height = s * 0.50 * heightFactor
+        let height = s * 0.52 * heightFactor
         let rect = NSRect(
             x: startX + CGFloat(index) * (barWidth + gap),
             y: (s - height) / 2,
             width: barWidth, height: height)
-        NSColor.white.withAlphaComponent(0.96).setFill()
+        NSColor(srgbRed: 0xDA / 255.0, green: 0xFA / 255.0, blue: 0x87 / 255.0, alpha: 1).setFill()
         NSBezierPath(roundedRect: rect, xRadius: barWidth / 2, yRadius: barWidth / 2).fill()
     }
 

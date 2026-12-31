@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Programmatic settings window: sidebar sections + content container.
+// TinyFlow macOS companion window matching TinyFlow mobile's header, pill tabs and warm canvas.
 
 import AppKit
 import TinyFlowCore
@@ -12,55 +12,44 @@ enum SettingsSection: Int, CaseIterable {
 
     var title: String {
         switch self {
-        case .general: return "General"
-        case .languages: return "Languages & Packs"
+        case .general: return "Main"
+        case .languages: return "Languages"
         case .voice: return "Voice"
         case .permissions: return "Permissions"
         }
     }
+}
 
-    var symbol: String {
-        switch self {
-        case .general: return "waveform"
-        case .languages: return "globe"
-        case .voice: return "text.bubble"
-        case .permissions: return "lock.shield"
+@MainActor
+private final class CanvasView: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        apply()
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        apply()
+    }
+    private func apply() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = TFColor.canvas.cgColor
         }
     }
 }
 
-private final class SidebarCellView: NSTableCellView {
-    init(title: String, symbol: String) {
-        super.init(frame: .zero)
-        let iv = NSImageView()
-        iv.translatesAutoresizingMaskIntoConstraints = false
-        iv.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
-        iv.contentTintColor = .secondaryLabelColor
-        addSubview(iv)
-        imageView = iv
-        let tf = NSTextField(labelWithString: title)
-        tf.font = NSFont.systemFont(ofSize: 13, weight: .medium)
-        tf.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(tf)
-        textField = tf
-        NSLayoutConstraint.activate([
-            iv.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-            iv.centerYAnchor.constraint(equalTo: centerYAnchor),
-            iv.widthAnchor.constraint(equalToConstant: 18),
-            iv.heightAnchor.constraint(equalToConstant: 18),
-            tf.leadingAnchor.constraint(equalTo: iv.trailingAnchor, constant: 8),
-            tf.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
-            tf.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-}
-
 @MainActor
-final class MainWindowController: NSWindowController, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate {
+final class MainWindowController: NSWindowController, NSWindowDelegate {
     private let model: AppModel
-    private let sidebarTable = NSTableView()
+    private let statusBadge = TFPillBadge("Offline")
+    private lazy var segmentControl = TFPillSegmentControl(
+        items: SettingsSection.allCases.map(\.title),
+        selectedIndex: 0
+    ) { [weak self] idx in
+        guard let section = SettingsSection(rawValue: idx) else { return }
+        self?.showSection(section)
+    }
     private let contentContainer = NSView()
     private var controllers: [SettingsSection: SectionViewController] = [:]
     private var currentSection: SettingsSection = .general
@@ -68,11 +57,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTableV
     init(model: AppModel) {
         self.model = model
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 820, height: 600),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            contentRect: NSRect(x: 0, y: 0, width: 580, height: 700),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false)
         window.title = "TinyFlow"
-        window.minSize = NSSize(width: 720, height: 520)
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.isMovableByWindowBackground = true
+        window.minSize = NSSize(width: 500, height: 540)
         window.isReleasedWhenClosed = false
         window.center()
         super.init(window: window)
@@ -84,59 +76,51 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTableV
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     private func buildLayout() {
-        guard let window, let contentView = window.contentView else { return }
+        guard let window else { return }
+        let canvas = CanvasView(frame: window.contentRect(forFrameRect: window.frame))
+        window.contentView = canvas
 
-        let sidebar = NSVisualEffectView()
-        sidebar.material = .sidebar
-        sidebar.blendingMode = .behindWindow
-        sidebar.state = .followsWindowActiveState
-        sidebar.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(sidebar)
+        // Top brand header matching Android: 5-bar waveform mark + "TinyFlow" + "Offline" pill badge.
+        let header = UI.horizontalStack(spacing: 10)
+        let mark = TFWaveMarkView()
+        let title = NSTextField(labelWithString: "TinyFlow")
+        title.font = NSFont.systemFont(ofSize: 23, weight: .bold)
+        title.textColor = TFColor.textPrimary
+        title.translatesAutoresizingMaskIntoConstraints = false
+        header.addArrangedSubview(mark)
+        header.addArrangedSubview(title)
+        header.addArrangedSubview(UI.flexSpacer())
+        header.addArrangedSubview(statusBadge)
 
+        canvas.addSubview(header)
+        canvas.addSubview(segmentControl)
         contentContainer.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(contentContainer)
+        canvas.addSubview(contentContainer)
 
         NSLayoutConstraint.activate([
-            sidebar.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            sidebar.topAnchor.constraint(equalTo: contentView.topAnchor),
-            sidebar.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-            sidebar.widthAnchor.constraint(equalToConstant: 196),
-            contentContainer.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor),
-            contentContainer.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            contentContainer.topAnchor.constraint(equalTo: contentView.topAnchor),
-            contentContainer.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            mark.widthAnchor.constraint(equalToConstant: 26),
+            mark.heightAnchor.constraint(equalToConstant: 26),
+
+            header.leadingAnchor.constraint(equalTo: canvas.leadingAnchor, constant: 22),
+            header.trailingAnchor.constraint(equalTo: canvas.trailingAnchor, constant: -22),
+            header.topAnchor.constraint(equalTo: canvas.topAnchor, constant: 34),
+
+            segmentControl.leadingAnchor.constraint(equalTo: canvas.leadingAnchor, constant: 22),
+            segmentControl.trailingAnchor.constraint(equalTo: canvas.trailingAnchor, constant: -22),
+            segmentControl.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 14),
+            segmentControl.heightAnchor.constraint(equalToConstant: 40),
+
+            contentContainer.leadingAnchor.constraint(equalTo: canvas.leadingAnchor),
+            contentContainer.trailingAnchor.constraint(equalTo: canvas.trailingAnchor),
+            contentContainer.topAnchor.constraint(equalTo: segmentControl.bottomAnchor, constant: 10),
+            contentContainer.bottomAnchor.constraint(equalTo: canvas.bottomAnchor),
         ])
 
-        let scroll = NSScrollView()
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.drawsBackground = false
-        scroll.hasVerticalScroller = false
-        scroll.autohidesScrollers = true
-        sidebar.addSubview(scroll)
-        NSLayoutConstraint.activate([
-            scroll.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 6),
-            scroll.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -6),
-            scroll.topAnchor.constraint(equalTo: sidebar.topAnchor, constant: 14),
-            scroll.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor, constant: -10),
-        ])
-
-        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("section"))
-        column.width = 180
-        sidebarTable.addTableColumn(column)
-        sidebarTable.headerView = nil
-        sidebarTable.backgroundColor = .clear
-        sidebarTable.style = .sourceList
-        sidebarTable.rowHeight = 32
-        sidebarTable.intercellSpacing = NSSize(width: 0, height: 2)
-        sidebarTable.dataSource = self
-        sidebarTable.delegate = self
-        scroll.documentView = sidebarTable
-
-        sidebarTable.selectRowIndexes(IndexSet(integer: SettingsSection.general.rawValue), byExtendingSelection: false)
+        showSection(.general)
     }
 
     func show(section: SettingsSection) {
-        sidebarTable.selectRowIndexes(IndexSet(integer: section.rawValue), byExtendingSelection: false)
+        segmentControl.selectedIndex = section.rawValue
         showSection(section)
         showWindow(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -174,32 +158,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSTableV
                 vc.view.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor),
             ])
         }
+        updateHeaderBadge()
         vc.reload()
     }
 
+    private func updateHeaderBadge() {
+        let ready = model.preferences.isReady()
+        statusBadge.text = ready ? "Offline" : "Setup"
+    }
+
     private func reloadCurrent() {
+        updateHeaderBadge()
         controllers[currentSection]?.reload()
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
         reloadCurrent()
-    }
-
-    // MARK: Sidebar table
-
-    func numberOfRows(in tableView: NSTableView) -> Int {
-        SettingsSection.allCases.count
-    }
-
-    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        guard let section = SettingsSection(rawValue: row) else { return nil }
-        return SidebarCellView(title: section.title, symbol: section.symbol)
-    }
-
-    func tableViewSelectionDidChange(_ notification: Notification) {
-        let row = sidebarTable.selectedRow
-        guard let section = SettingsSection(rawValue: row) else { return }
-        showSection(section)
     }
 }
 

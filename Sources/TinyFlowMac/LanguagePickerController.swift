@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Searchable language chooser sheet.
+// Searchable language chooser sheet styled with TinyFlow's warm Paper/Night theme.
 
 import AppKit
 import TinyFlowCore
@@ -14,7 +14,7 @@ final class LanguagePickerController: NSWindowController, NSTableViewDataSource,
     private var filtered: [Language] = Language.all
     private let searchField = NSSearchField()
     private let tableView = NSTableView()
-    private let chooseButton = NSButton(title: "Choose", target: nil, action: nil)
+    private let chooseButton = TFPillButton("Choose", style: .primary, height: 32, horizontalPadding: 18)
 
     init(store: PackStore, selected: Language, onChoose: @escaping (Language) -> Void) {
         self.store = store
@@ -31,7 +31,12 @@ final class LanguagePickerController: NSWindowController, NSTableViewDataSource,
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     private func buildUI() {
-        guard let content = window?.contentView else { return }
+        guard let window else { return }
+        let content = PickerCanvasView(frame: window.contentRect(forFrameRect: window.frame))
+        window.contentView = content
+
+        let heading = UI.heading("Choose language")
+        content.addSubview(heading)
 
         searchField.translatesAutoresizingMaskIntoConstraints = false
         searchField.placeholderString = "Search languages, codes or native names"
@@ -42,19 +47,20 @@ final class LanguagePickerController: NSWindowController, NSTableViewDataSource,
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
-        scroll.borderType = .bezelBorder
-        content.addSubview(scroll)
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
 
         let languageColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("language"))
         languageColumn.title = "Language"
-        languageColumn.width = 290
+        languageColumn.width = 270
         let packColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("pack"))
         packColumn.title = "Pack"
-        packColumn.width = 160
+        packColumn.width = 150
         tableView.addTableColumn(languageColumn)
         tableView.addTableColumn(packColumn)
-        tableView.rowHeight = 24
-        tableView.usesAlternatingRowBackgroundColors = true
+        tableView.rowHeight = 26
+        tableView.backgroundColor = .clear
+        tableView.usesAlternatingRowBackgroundColors = false
         tableView.allowsEmptySelection = false
         tableView.dataSource = self
         tableView.delegate = self
@@ -62,27 +68,31 @@ final class LanguagePickerController: NSWindowController, NSTableViewDataSource,
         tableView.doubleAction = #selector(chooseSelected)
         scroll.documentView = tableView
 
-        let cancelButton = NSButton(title: "Cancel", target: self, action: #selector(cancel))
-        cancelButton.translatesAutoresizingMaskIntoConstraints = false
-        cancelButton.keyEquivalent = "\u{1b}"
+        let listContainer = UI.roundedFieldContainer(for: scroll)
+        content.addSubview(listContainer)
+
+        let cancelButton = TFPillButton("Cancel", style: .outline, height: 32, horizontalPadding: 16,
+                                        target: self, action: #selector(cancel))
         chooseButton.target = self
         chooseButton.action = #selector(chooseSelected)
-        chooseButton.translatesAutoresizingMaskIntoConstraints = false
-        chooseButton.bezelStyle = .rounded
-        chooseButton.keyEquivalent = "\r"
         content.addSubview(cancelButton)
         content.addSubview(chooseButton)
 
         NSLayoutConstraint.activate([
-            searchField.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
-            searchField.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
-            searchField.topAnchor.constraint(equalTo: content.topAnchor, constant: 16),
-            scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
-            scroll.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
-            scroll.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 10),
-            scroll.bottomAnchor.constraint(equalTo: cancelButton.topAnchor, constant: -12),
-            chooseButton.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
-            chooseButton.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -14),
+            heading.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 18),
+            heading.topAnchor.constraint(equalTo: content.topAnchor, constant: 16),
+
+            searchField.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 18),
+            searchField.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -18),
+            searchField.topAnchor.constraint(equalTo: heading.bottomAnchor, constant: 10),
+
+            listContainer.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 18),
+            listContainer.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -18),
+            listContainer.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 10),
+            listContainer.bottomAnchor.constraint(equalTo: chooseButton.topAnchor, constant: -14),
+
+            chooseButton.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -18),
+            chooseButton.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -16),
             cancelButton.trailingAnchor.constraint(equalTo: chooseButton.leadingAnchor, constant: -8),
             cancelButton.centerYAnchor.constraint(equalTo: chooseButton.centerYAnchor),
         ])
@@ -161,14 +171,34 @@ final class LanguagePickerController: NSWindowController, NSTableViewDataSource,
         let label = NSTextField(labelWithString: text)
         label.translatesAutoresizingMaskIntoConstraints = false
         label.lineBreakMode = .byTruncatingTail
-        label.font = NSFont.systemFont(ofSize: 12)
+        label.font = NSFont.systemFont(ofSize: 12.5)
+        label.textColor = .controlTextColor
         cell.addSubview(label)
         cell.textField = label
         NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4),
-            label.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4),
+            label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 6),
+            label.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -6),
             label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
         ])
         return cell
+    }
+}
+
+@MainActor
+private final class PickerCanvasView: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        apply()
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        apply()
+    }
+    private func apply() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = TFColor.canvas.cgColor
+        }
     }
 }

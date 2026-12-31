@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Permissions onboarding: Microphone and Accessibility (Input Monitoring deferred).
+// Permissions tab matching TinyFlow mobile's Lime-check circular step rows.
 
 import AppKit
 import AVFoundation
@@ -7,72 +7,121 @@ import TinyFlowCore
 
 @MainActor
 final class PermissionsViewController: SectionViewController {
-    private let microphoneStatusLabel = UI.label("")
-    private let microphoneButton = UI.button("Request Access", target: nil, action: #selector(microphoneAction))
-    private let accessibilityStatusLabel = UI.label("")
-    private let accessibilityButton = UI.button("Request Accessibility", target: nil, action: #selector(accessibilityAction))
+    private let micBadge = TFStepBadge()
+    private let micStatus = UI.note("")
+    private let micButton = TFPillButton("Allow", style: .primary, height: 30, horizontalPadding: 14)
+
+    private let axBadge = TFStepBadge()
+    private let axStatus = UI.note("")
+    private let axButton = TFPillButton("Allow", style: .primary, height: 30, horizontalPadding: 14)
 
     override func buildUI() {
-        let (root, stack) = UI.rootStackView()
-        view = root
+        let (scroll, stack) = UI.scrollableStackView(spacing: 14)
+        view = scroll
 
-        UI.addFullWidth(UI.sectionTitle("Permissions"), to: stack)
-        UI.addFullWidth(UI.note("TinyFlow needs these permissions only for local dictation. Nothing is uploaded."), to: stack)
-        UI.addFullWidth(UI.divider(), to: stack)
+        UI.addFullWidth(UI.heading("Permissions"), to: stack)
+        UI.addFullWidth(
+            UI.note("TinyFlow requests only the permissions required for offline dictation. Nothing leaves this Mac."),
+            to: stack)
 
-        UI.addFullWidth(UI.label("Microphone", size: 13, weight: .semibold), to: stack)
-        UI.addFullWidth(microphoneStatusLabel, to: stack)
-        UI.addFullWidth(UI.note("Used only while recording; audio stays in memory and is discarded after decoding or cancel."), to: stack)
-        let micRow = UI.horizontalStack()
-        microphoneButton.target = self
-        microphoneButton.action = #selector(microphoneAction)
-        micRow.addArrangedSubview(microphoneButton)
-        micRow.addArrangedSubview(UI.button("Open System Settings", target: self, action: #selector(openMicrophoneSettings)))
-        stack.addArrangedSubview(micRow)
+        // Grouped permissions card matching Android.
+        let (card, inner) = UI.card(cornerRadius: 18, padding: 16, spacing: 14)
 
-        UI.addFullWidth(UI.divider(), to: stack)
+        micBadge.stepText = "1"
+        micButton.target = self
+        micButton.action = #selector(microphoneAction)
+        let micSettings = TFPillButton("System Settings", style: .outline, height: 30, horizontalPadding: 13,
+                                       target: self, action: #selector(openMicrophoneSettings))
+        UI.addFullWidth(buildPermissionBlock(
+            badge: micBadge,
+            title: "Microphone",
+            statusLabel: micStatus,
+            detail: "Used only while dictating. Audio stays in memory and is discarded immediately after decoding or cancel.",
+            primaryButton: micButton,
+            settingsButton: micSettings
+        ), to: inner)
 
-        UI.addFullWidth(UI.label("Accessibility", size: 13, weight: .semibold), to: stack)
-        UI.addFullWidth(accessibilityStatusLabel, to: stack)
-        UI.addFullWidth(UI.note("Needed to insert dictated text into the focused field and to send the clipboard ⌘V fallback. TinyFlow checks only the field role/editability and never reads surrounding editor contents; secure fields are rejected."), to: stack)
-        let axRow = UI.horizontalStack()
-        accessibilityButton.target = self
-        accessibilityButton.action = #selector(accessibilityAction)
-        axRow.addArrangedSubview(accessibilityButton)
-        axRow.addArrangedSubview(UI.button("Open System Settings", target: self, action: #selector(openAccessibilitySettings)))
-        stack.addArrangedSubview(axRow)
+        UI.addFullWidth(UI.hairline(), to: inner)
 
-        UI.addFullWidth(UI.divider(), to: stack)
-        UI.addFullWidth(UI.note("Input Monitoring is not requested. Keyboard hold-to-talk via an event tap is optional and not enabled; the menu-bar shell works without it."), to: stack)
+        axBadge.stepText = "2"
+        axButton.target = self
+        axButton.action = #selector(accessibilityAction)
+        let axSettings = TFPillButton("System Settings", style: .outline, height: 30, horizontalPadding: 13,
+                                      target: self, action: #selector(openAccessibilitySettings))
+        UI.addFullWidth(buildPermissionBlock(
+            badge: axBadge,
+            title: "Accessibility",
+            statusLabel: axStatus,
+            detail: "Inserts dictated text into the focused field (and sends ⌘V fallback for web/Electron editors). TinyFlow checks only role/editability, never reads surrounding text, and skips secure password fields.",
+            primaryButton: axButton,
+            settingsButton: axSettings
+        ), to: inner)
+
+        UI.addFullWidth(card, to: stack)
+
+        let (privacyCard, privacyInner) = UI.card(cornerRadius: 18, padding: 16, spacing: 6)
+        UI.addFullWidth(UI.sectionTitle("No Input Monitoring"), to: privacyInner)
+        UI.addFullWidth(
+            UI.note("TinyFlow does not request Input Monitoring. Hold-to-talk on the floating bubble and the ⌃⌥Space hands-free shortcut work without global keystroke logging."),
+            to: privacyInner)
+        UI.addFullWidth(privacyCard, to: stack)
+    }
+
+    private func buildPermissionBlock(
+        badge: TFStepBadge,
+        title: String,
+        statusLabel: NSTextField,
+        detail: String,
+        primaryButton: TFPillButton,
+        settingsButton: TFPillButton
+    ) -> NSView {
+        let block = UI.verticalStack(spacing: 10)
+        let header = UI.horizontalStack(spacing: 12)
+        header.addArrangedSubview(badge)
+        let titleCol = UI.verticalStack(spacing: 2)
+        UI.addFullWidth(UI.label(title, size: 14, weight: .semibold), to: titleCol)
+        UI.addFullWidth(statusLabel, to: titleCol)
+        header.addArrangedSubview(titleCol)
+        titleCol.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        UI.addFullWidth(header, to: block)
+        UI.addFullWidth(UI.note(detail), to: block)
+        let actions = UI.horizontalStack(spacing: 8)
+        actions.addArrangedSubview(primaryButton)
+        actions.addArrangedSubview(settingsButton)
+        block.addArrangedSubview(actions)
+        return block
     }
 
     override func reload() {
-        let micStatus = MicrophonePermission.status
-        microphoneStatusLabel.stringValue = "Status: \(MicrophonePermission.statusText)"
-        switch micStatus {
+        let micStatusValue = MicrophonePermission.status
+        let micGranted = micStatusValue == .authorized
+        micBadge.granted = micGranted
+        micStatus.stringValue = "Status: \(MicrophonePermission.statusText)"
+        switch micStatusValue {
         case .authorized:
-            microphoneStatusLabel.textColor = .systemGreen
-            microphoneButton.title = "Authorized"
-            microphoneButton.isEnabled = false
+            micButton.title = "Authorized"
+            micButton.style = .outline
+            micButton.isEnabled = false
         case .notDetermined:
-            microphoneStatusLabel.textColor = .systemOrange
-            microphoneButton.title = "Request Access"
-            microphoneButton.isEnabled = true
+            micButton.title = "Allow Microphone"
+            micButton.style = .primary
+            micButton.isEnabled = true
         case .denied, .restricted:
-            microphoneStatusLabel.textColor = .systemRed
-            microphoneButton.title = "Open System Settings"
-            microphoneButton.isEnabled = true
+            micButton.title = "Open Settings"
+            micButton.style = .primary
+            micButton.isEnabled = true
         @unknown default:
-            microphoneStatusLabel.textColor = .secondaryLabelColor
-            microphoneButton.title = "Request Access"
-            microphoneButton.isEnabled = true
+            micButton.title = "Allow Microphone"
+            micButton.style = .primary
+            micButton.isEnabled = true
         }
 
         let axGranted = AccessibilityPermission.isGranted
-        accessibilityStatusLabel.stringValue = "Status: \(AccessibilityPermission.statusText)"
-        accessibilityStatusLabel.textColor = axGranted ? .systemGreen : .systemOrange
-        accessibilityButton.title = axGranted ? "Granted" : "Request Accessibility"
-        accessibilityButton.isEnabled = !axGranted
+        axBadge.granted = axGranted
+        axStatus.stringValue = "Status: \(AccessibilityPermission.statusText)"
+        axButton.title = axGranted ? "Granted" : "Allow Accessibility"
+        axButton.style = axGranted ? .outline : .primary
+        axButton.isEnabled = !axGranted
     }
 
     @objc private func microphoneAction() {
@@ -80,13 +129,17 @@ final class PermissionsViewController: SectionViewController {
         case .notDetermined:
             MicrophonePermission.request { [weak self] _ in
                 self?.reload()
+                self?.model.notify()
             }
         case .denied, .restricted:
             MicrophonePermission.openSettings()
         case .authorized:
             break
         @unknown default:
-            MicrophonePermission.request { [weak self] _ in self?.reload() }
+            MicrophonePermission.request { [weak self] _ in
+                self?.reload()
+                self?.model.notify()
+            }
         }
     }
 

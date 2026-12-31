@@ -112,13 +112,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         let enabled = model.preferences.enabled
         enabledItem.state = enabled ? .on : .off
         if let button = statusItem.button {
-            let symbol = enabled ? "waveform" : "waveform.slash"
-            if let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "TinyFlow") {
-                button.image = image
-                button.imagePosition = .imageOnly
-            } else {
-                button.title = enabled ? "TF" : "TF̸"
-            }
+            button.image = TFWaveMarkView.templateImage(size: 18, slashed: !enabled)
+            button.imagePosition = .imageOnly
             button.toolTip = enabled ? "TinyFlow — enabled" : "TinyFlow — disabled"
         }
         let hasLast = model.activeLastDictation() != nil

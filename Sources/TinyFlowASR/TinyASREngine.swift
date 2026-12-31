@@ -2,6 +2,7 @@
 // Swift bridge to the pinned Apache-2.0 TinyASR C API (tinyasr.h + tinylid.h).
 
 import CTinyASR
+import Dispatch
 import Foundation
 import TinyFlowCore
 
@@ -42,6 +43,21 @@ private func cString(_ buffer: [CChar]) -> String {
     }
 }
 
+/// Shared GCD parallel_for callback matching tinyasr_parallel_for / tinylid_parallel_for.
+/// Lets cached TinyASR models and TinyLID share Apple's GCD performance workqueue with zero extra threads.
+private func gcdParallelFor(
+    _ user: UnsafeMutableRawPointer?,
+    _ count: Int,
+    _ task: (@convention(c) (UnsafeMutableRawPointer?, Int) -> Void)?,
+    _ ctx: UnsafeMutableRawPointer?
+) {
+    guard let task, count > 0 else { return }
+    let ctxAddress = UInt(bitPattern: ctx)
+    DispatchQueue.concurrentPerform(iterations: count) { index in
+        task(UnsafeMutableRawPointer(bitPattern: ctxAddress), index)
+    }
+}
+
 public final class TinyASRModel {
     private let pointer: OpaquePointer
     public let threads: Int
@@ -65,8 +81,12 @@ public final class TinyASRModel {
                 throw TinyASRError.loadFailed(cString(error))
             }
         }
-        let count = max(1, threads ?? TinyASRInfo.performanceCoreCount)
-        tinyasr_set_threads(loaded, UInt32(count))
+        let count = max(1, min(4, threads ?? TinyASRInfo.performanceCoreCount))
+        if count > 1 {
+            tinyasr_set_parallel_for(loaded, gcdParallelFor, nil, UInt32(count))
+        } else {
+            tinyasr_set_threads(loaded, 1)
+        }
         self.pointer = loaded
         self.threads = count
     }
@@ -90,10 +110,10 @@ public final class TinyASRModel {
         Int(tinyasr_chunk_ms(pointer))
     }
 
-    public func makeSession(language: String, beam: UInt32 = 4) throws -> TinyASRSession {
+    public func makeSession(language: String, beam: UInt32 = 4, lowCpu: Bool = true) throws -> TinyASRSession {
         var error = [CChar](repeating: 0, count: 512)
         let session = language.withCString { lang in
-            tinyasr_session_new(pointer, lang, nil, beam, 0, &error, error.count)
+            tinyasr_session_new(pointer, lang, nil, beam, lowCpu ? 1 : 0, &error, error.count)
         }
         guard let session else {
             throw TinyASRError.sessionFailed(cString(error))
@@ -166,8 +186,12 @@ public final class LanguageDetector {
             }
         }
         guard let loaded else { throw TinyASRError.lidLoadFailed }
-        let count = max(1, threads ?? TinyASRInfo.performanceCoreCount)
-        tinylid_set_threads(loaded, UInt32(count))
+        let count = max(1, min(4, threads ?? TinyASRInfo.performanceCoreCount))
+        if count > 1 {
+            tinylid_set_parallel_for(loaded, gcdParallelFor, nil, UInt32(count))
+        } else {
+            tinylid_set_threads(loaded, 1)
+        }
         self.pointer = loaded
         self.threads = count
     }

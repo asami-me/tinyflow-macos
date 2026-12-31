@@ -81,6 +81,17 @@ public struct Language: Hashable, Sendable, Identifiable {
         return base == "en" || base == "ar"
     }
 
+    /// Short uppercase tag shown on the live caption badge in Auto-detect mode.
+    public var badge: String {
+        switch code {
+        case "ku-Kurmanji": return "KU-K"
+        case "ku-Sorani": return "KU-S"
+        default:
+            let base = code.split(separator: "-").first?.split(separator: "_").first ?? ""
+            return base.isEmpty ? code.uppercased() : base.uppercased()
+        }
+    }
+
     public var nativeName: String {
         let base = code.split(separator: "-").first?.split(separator: "_").first.map(String.init) ?? code
         return Locale(identifier: base).localizedString(forLanguageCode: base) ?? label

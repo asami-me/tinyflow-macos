@@ -9,10 +9,12 @@ GPL Android repo). It reuses only the pinned Apache-2.0 [TinyASR](https://github
 engine, API headers, runtime models and language-pack format; all macOS code is original Swift.
 Licensed **GPL-3.0-or-later**; third-party notices are in [NOTICE](NOTICE).
 
-**Status:** M4 hardening & distribution complete — v0.1.0 DMG packaged and verified (ad-hoc signed,
-not notarized). Safari/Electron web targets use clipboard paste with restored pasteboard, Electron
-apps get accessibility enabled on activation, start retries handle lazy browser AX focus, and
-crash/edge/profiling checks passed. See the [release & install guide](docs/RELEASE.md).
+**Status:** **v0.2.0** packaged and verified (ad-hoc signed, not notarized) — unified visual
+identity matching TinyFlow mobile (adaptive Paper/Night theme, Ink + Lime waveform hero, dark
+squircle floating bubble, three-capsule recording bar, dark/Lime icon), shared GCD `parallel_for`
++ `low_cpu` streaming (20–22× realtime on M4), 2-pack LRU cache with clickable `EN ⇄` / `AR ⇄`
+mid-utterance flip, non-blocking AX/clipboard insertion, and inline **Try dictation** scratchpad.
+See the [release & install guide](docs/RELEASE.md).
 
 **Docs:** [Plan & milestones](docs/PLAN.md) · [Architecture & behaviour spec](docs/ARCHITECTURE.md) ·
 [Project state, measurements & build log](docs/STATE.md) · [Release & install](docs/RELEASE.md)
@@ -42,18 +44,25 @@ crash/edge/profiling checks passed. See the [release & install guide](docs/RELEA
   Last dictation instead of inserted.
 - **Placement:** bubble/caption clamping math handles multiple displays and visible frames; drag
   position is remembered across launches.
-- **Web content & Electron (M4):** Safari/WebKit-style and Electron/Chromium web editors receive
-  clipboard + ⌘V paste (pasteboard restored) because their AX trees can accept `AXSelectedText`
-  writes with success while ignoring them. Electron apps get `AXManualAccessibility` enabled on
-  activation; short start retries cover lazy browser AX focus.
-- **M2 dictation loop still included:** live microphone capture (48 kHz → 16 kHz) or QA WAV feed,
-  streaming TinyASR partials, two-line two-tone live caption, hold/tap/cancel/drag bubble gestures,
-  Carbon global hotkey **⌃⌥Space**, TinyLID auto language detection, context biasing, optional 6 s
-  auto-finish, and idle model unload after 5 minutes.
-- **M1 shell still included:** `LSUIElement` menu-bar app with icon, menu-bar menu, settings
-  window (General / Languages & Packs / Voice / Permissions), 94-language picker, verified
-  `.tzf.gz` import via `NSOpenPanel`, pack verify/delete/reset, permissions onboarding and
-  memory-only 2-minute Last dictation with Copy/Dismiss.
+- **Engine & Auto-detect (`v0.2.0`):** shared Apple GCD `parallel_for` worker pool across cached
+  TinyASR decoders and TinyLID (zero extra idle threads), `low_cpu` streaming previews with full
+  `beam = 4` sentence-end/finish (20.6× realtime EN / 22.5× AR on M4), 2-pack LRU decoder cache on
+  ≥6 GB Macs with memory-pressure trimming, and a clickable **`EN ⇄` / `AR ⇄`** live caption badge
+  that flips languages mid-utterance and re-decodes up to 60 s of in-memory audio.
+- **Mobile-matched visual identity (`v0.2.0`):** native AppKit Light/Dark theme (`Paper #F6F6F1` /
+  `Night #101110`, `Ink #1A1B19`, `Lime #DAFA87`), pill segmented navigation (`Main · Languages ·
+  Voice · Permissions`), Ink + Lime dual-peak waveform hero card, inline **Try dictation**
+  scratchpad, dark squircle floating bubble, three-capsule recording bar, hold-to-talk capsule,
+  and matching dark/Lime app & menu-bar icons.
+- **Web content & Electron (M4):** Safari and Electron/Chromium web editors receive non-blocking
+  clipboard + ⌘V paste with `changeCount`-guarded pasteboard restore because their AX trees can
+  accept `AXSelectedText` writes with success while ignoring them. Electron apps get
+  `AXManualAccessibility` enabled on activation; async start retries cover lazy browser AX focus.
+- **Dictation loop & shell:** live microphone capture (reusable converter buffer, 40 ms frames) or
+  QA WAV feed, Carbon global hotkey **⌃⌥Space**, context biasing, optional 6 s auto-finish (never
+  cuts off hold-to-talk), 5-minute idle unload, `LSUIElement` menu-bar app, 94-language picker,
+  verified `.tzf.gz` import via `NSOpenPanel`, pack verify/delete/reset, permissions onboarding,
+  and memory-only 2-minute Last dictation (`ConcealedType` clipboard copy, cleared on screen lock/sleep).
 - **Offline CLI:** `tinyflow-cli info | import-pack | decode | lid | hold`.
 
 ## Build & run
@@ -69,7 +78,7 @@ Hugging Face revision); no language packs or build artifacts are committed.
 open build/TinyFlow.app         # menu-bar icon (no Dock icon); onboarding window on first run
 ```
 
-Release artifacts are written to the git-ignored `build/dist/` directory. The current `v0.1.0`
+Release artifacts are written to the git-ignored `build/dist/` directory. The current `v0.2.0`
 build is ad-hoc signed (Gatekeeper right-click Open on first launch) and not notarized; see
 [docs/RELEASE.md](docs/RELEASE.md) for install, checksum and Developer ID/notarization steps.
 

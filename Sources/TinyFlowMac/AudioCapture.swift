@@ -45,7 +45,9 @@ private final class AudioTapProcessor: @unchecked Sendable {
     private let chunkSamples: Int
     private let onChunk: ChunkHandler
     private let lock = NSLock()
+    private var conversionBuffer: AVAudioPCMBuffer?
     private var residual: [Float] = []
+    private var residualHead = 0
     private var stopped = false
 
     init(targetFormat: AVAudioFormat, converter: AVAudioConverter, onChunk: @escaping ChunkHandler) {
@@ -53,48 +55,77 @@ private final class AudioTapProcessor: @unchecked Sendable {
         self.targetFormat = targetFormat
         self.chunkSamples = 640
         self.onChunk = onChunk
+        self.residual.reserveCapacity(4096)
     }
 
     func process(_ buffer: AVAudioPCMBuffer) {
+        var readyChunks: [[Float]] = []
         lock.lock()
-        defer { lock.unlock() }
-        guard !stopped else { return }
-        let ratio = targetFormat.sampleRate / buffer.format.sampleRate
-        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 128
-        guard capacity > 0,
-              let out = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: capacity) else { return }
-        var error: NSError?
-        let input = ConversionInput(buffer)
-        let status = converter.convert(to: out, error: &error) { _, outStatus in
-            guard let next = input.take() else {
-                outStatus.pointee = .noDataNow
-                return nil
+        if !stopped {
+            let ratio = targetFormat.sampleRate / buffer.format.sampleRate
+            let needed = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 128
+            if needed > 0 {
+                let out: AVAudioPCMBuffer?
+                if let existing = conversionBuffer, existing.frameCapacity >= needed {
+                    existing.frameLength = 0
+                    out = existing
+                } else {
+                    let fresh = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: needed)
+                    conversionBuffer = fresh
+                    out = fresh
+                }
+                if let out {
+                    var error: NSError?
+                    let input = ConversionInput(buffer)
+                    let status = converter.convert(to: out, error: &error) { _, outStatus in
+                        guard let next = input.take() else {
+                            outStatus.pointee = .noDataNow
+                            return nil
+                        }
+                        outStatus.pointee = .haveData
+                        return next
+                    }
+                    if status != .error, out.frameLength > 0, let channel = out.floatChannelData?[0] {
+                        residual.append(contentsOf: UnsafeBufferPointer(start: channel, count: Int(out.frameLength)))
+                        while residual.count - residualHead >= chunkSamples {
+                            let end = residualHead + chunkSamples
+                            readyChunks.append(Array(residual[residualHead..<end]))
+                            residualHead = end
+                        }
+                        if residualHead >= 4096 || residualHead == residual.count {
+                            if residualHead == residual.count {
+                                residual.removeAll(keepingCapacity: true)
+                            } else {
+                                residual.removeFirst(residualHead)
+                            }
+                            residualHead = 0
+                        }
+                    }
+                }
             }
-            outStatus.pointee = .haveData
-            return next
         }
-        guard status != .error, out.frameLength > 0, let channel = out.floatChannelData?[0] else { return }
-        residual.append(contentsOf: UnsafeBufferPointer(start: channel, count: Int(out.frameLength)))
-        while residual.count >= chunkSamples {
-            let chunk = Array(residual.prefix(chunkSamples))
-            residual.removeFirst(chunkSamples)
-            emitLocked(chunk)
+        lock.unlock()
+        for chunk in readyChunks {
+            emit(chunk)
         }
     }
 
     func stop(flush: Bool) {
         lock.lock()
         stopped = true
-        let pending = residual
-        residual.removeAll()
+        let pending: [Float]
+        if flush && residualHead < residual.count {
+            pending = Array(residual[residualHead..<residual.count])
+        } else {
+            pending = []
+        }
+        residual.removeAll(keepingCapacity: false)
+        residualHead = 0
+        conversionBuffer = nil
         lock.unlock()
-        if flush, !pending.isEmpty {
+        if !pending.isEmpty {
             emit(pending)
         }
-    }
-
-    private func emitLocked(_ chunk: [Float]) {
-        emit(chunk)
     }
 
     private func emit(_ chunk: [Float]) {

@@ -17,7 +17,7 @@ protocol DictationControllerDelegate: AnyObject {
     func dictationDidChangePhase(_ controller: DictationController, phase: DictationPhase)
     func dictationDidUpdatePartial(_ controller: DictationController, preview: String, committedLength: Int)
     func dictationDidUpdateLevel(_ controller: DictationController, level: Float)
-    func dictationDidChooseLanguage(_ controller: DictationController, language: Language, auto: Bool)
+    func dictationDidChooseLanguage(_ controller: DictationController, language: Language, auto: Bool, switchable: Bool)
     func dictationDidFinish(_ controller: DictationController, text: String)
     func dictationDidFail(_ controller: DictationController, message: String)
 }
@@ -43,12 +43,13 @@ private enum DictationConstants {
     static let partialThrottle: TimeInterval = 0.08
     static let maxPendingChunks = 250    // 10 s of 40 ms chunks
     static let idleUnloadSeconds: TimeInterval = 5 * 60
+    static let dualCacheMinRAM: UInt64 = 6_000_000_000 // 6 GB
 }
 
 private enum DictationEngineEvent: Sendable {
     case level(id: UInt64, level: Float)
     case partial(id: UInt64, preview: String, committedLength: Int)
-    case language(id: UInt64, code: String, auto: Bool)
+    case language(id: UInt64, code: String, auto: Bool, switchable: Bool)
     case finished(id: UInt64, text: String)
     case failed(id: UInt64, message: String)
 }
@@ -75,11 +76,14 @@ private final class ActiveSession {
     let config: DictationConfig
     var finished = false
     var finishing = false
+    var holding = false
     var chosenLanguage: Language?
     var chosenAuto = false
     var lidFailed = false
     var buffered: [[Float]] = []
     var bufferedSamples = 0
+    var replay: [[Float]] = []
+    var replaySamples = 0
     var consumedSamples = 0
     var nextCheck = DictationConstants.detectFirst
     var speechAt = -1
@@ -114,24 +118,45 @@ private final class StreamingEngine: @unchecked Sendable {
     private var pendingCounts: [UInt64: Int] = [:]
     private var currentID: UInt64 = 0
     private var session: ActiveSession?
-    private var decoder: Decoder?
-    private var decoderKey: String?
+    // Small LRU cache ordered oldest -> most-recently-used (up to 2 packs in Auto-detect on >=6 GB Macs).
+    private var decoders: [(key: String, decoder: Decoder)] = []
+    private var activeDecoderKey: String?
     private var lid: LanguageDetector?
     private var lidUnavailable = false
+    private var memoryPressureSource: DispatchSourceMemoryPressure?
 
     init(store: PackStore, engineGuard: EngineGuard, eventHandler: @escaping EventHandler) {
         self.store = store
         self.engineGuard = engineGuard
         self.eventHandler = eventHandler
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: queue)
+        source.setEventHandler { [weak self] in self?.handleMemoryPressure() }
+        source.resume()
+        self.memoryPressureSource = source
+    }
+
+    deinit {
+        memoryPressureSource?.cancel()
     }
 
     // MARK: Thread-safe entry points
 
-    func begin(id: UInt64, config: DictationConfig) {
+    func begin(id: UInt64, config: DictationConfig, holding: Bool) {
         stateLock.lock()
         pendingCounts.removeValue(forKey: id)
         stateLock.unlock()
-        queue.async { [weak self] in self?.handleBegin(id: id, config: config) }
+        queue.async { [weak self] in self?.handleBegin(id: id, config: config, holding: holding) }
+    }
+
+    func setHolding(id: UInt64, holding: Bool) {
+        queue.async { [weak self] in
+            guard let self, self.currentID == id, let active = self.session, !active.finished else { return }
+            active.holding = holding
+        }
+    }
+
+    func switchLanguage(id: UInt64) {
+        queue.async { [weak self] in self?.handleSwitchLanguage(id: id) }
     }
 
     func push(id: UInt64, samples: [Float], level: Float) {
@@ -167,7 +192,10 @@ private final class StreamingEngine: @unchecked Sendable {
             guard let self else { return }
             if self.currentID == id || self.session?.id == id {
                 self.session?.stream = nil
+                self.session?.replay.removeAll()
+                self.session?.buffered.removeAll()
                 self.session = nil
+                self.activeDecoderKey = nil
                 self.currentID = 0
             }
             self.clearPending(id)
@@ -180,12 +208,42 @@ private final class StreamingEngine: @unchecked Sendable {
             guard let self else { return }
             self.currentID = 0
             self.session?.stream = nil
+            self.session?.replay.removeAll()
+            self.session?.buffered.removeAll()
             self.session = nil
-            self.decoder = nil
-            self.decoderKey = nil
+            self.activeDecoderKey = nil
+            self.decoders.removeAll()
             self.lid = nil
             self.lidUnavailable = false
             self.clearAllPending()
+        }
+    }
+
+    private func handleMemoryPressure() {
+        if session == nil {
+            activeDecoderKey = nil
+            decoders.removeAll()
+            lid = nil
+            lidUnavailable = false
+        } else {
+            trimDecoders(maxCount: 1)
+        }
+    }
+
+    private func maxCachedDecoders(forAuto: Bool) -> Int {
+        guard forAuto, ProcessInfo.processInfo.physicalMemory >= DictationConstants.dualCacheMinRAM else {
+            return 1
+        }
+        return 2
+    }
+
+    private func trimDecoders(maxCount: Int) {
+        while decoders.count > maxCount {
+            if let victim = decoders.firstIndex(where: { $0.key != activeDecoderKey }) {
+                decoders.remove(at: victim)
+            } else {
+                break
+            }
         }
     }
 
@@ -216,10 +274,11 @@ private final class StreamingEngine: @unchecked Sendable {
 
     // MARK: Queue-confined session handling
 
-    private func handleBegin(id: UInt64, config: DictationConfig) {
+    private func handleBegin(id: UInt64, config: DictationConfig, holding: Bool) {
         currentID = id
         lidUnavailable = false
         let newSession = ActiveSession(id: id, config: config)
+        newSession.holding = holding
         session = newSession
         if !config.detectAuto {
             do {
@@ -227,6 +286,15 @@ private final class StreamingEngine: @unchecked Sendable {
             } catch {
                 fail(newSession, error)
             }
+        }
+    }
+
+    private func appendReplay(_ active: ActiveSession, samples: [Float]) {
+        guard active.config.detectAuto && active.config.orderedAuto.count > 1 else { return }
+        active.replay.append(samples)
+        active.replaySamples += samples.count
+        while active.replay.count > 1 && active.replaySamples > DictationConstants.maxReplaySamples {
+            active.replaySamples -= active.replay.removeFirst().count
         }
     }
 
@@ -245,9 +313,53 @@ private final class StreamingEngine: @unchecked Sendable {
                 return
             }
         }
+        appendReplay(active, samples: samples)
         if let stream = active.stream {
             processChunk(active, stream: stream, samples: samples)
             maybeAutoFinish(active)
+        }
+    }
+
+    private func handleSwitchLanguage(id: UInt64) {
+        guard id == currentID, let active = session, !active.finished, !active.finishing else { return }
+        let candidates = active.config.orderedAuto
+        guard active.config.detectAuto, candidates.count > 1 else { return }
+        let current = active.chosenLanguage ?? active.latestChoice ?? active.config.fixedLanguage
+        let idx = candidates.firstIndex(of: current) ?? 0
+        let next = candidates[(idx + 1) % candidates.count]
+
+        // Consolidate any pre-detection buffer into replay before re-decoding on the next pack.
+        if !active.buffered.isEmpty {
+            for chunk in active.buffered { appendReplay(active, samples: chunk) }
+            active.buffered.removeAll()
+            active.bufferedSamples = 0
+        }
+        active.stream = nil
+        active.lastPreview = ""
+        active.lastCommitted = -1
+        active.shownPreview = ""
+        active.shownCommitted = 0
+        active.postedAt = 0
+
+        do {
+            let pack = store.pack(for: next)
+            guard pack.isReady else { throw DictationEngineError.packNotReady(next) }
+            let loadedDecoder = try loadDecoder(for: next, pack: pack, autoMode: true)
+            let stream = try loadedDecoder.makeStream(language: next, context: active.config.context)
+            active.chosenLanguage = next
+            active.chosenAuto = true
+            active.stream = stream
+            emit(.language(id: active.id, code: next.code, auto: true, switchable: true))
+            let chunks = active.replay
+            for chunk in chunks {
+                processChunk(active, stream: stream, samples: chunk, allowPartial: false)
+            }
+            active.shownPreview = active.lastPreview
+            active.shownCommitted = max(0, active.lastCommitted)
+            active.postedAt = ProcessInfo.processInfo.systemUptime
+            emit(.partial(id: active.id, preview: active.shownPreview, committedLength: active.shownCommitted))
+        } catch {
+            fail(active, error)
         }
     }
 
@@ -295,7 +407,10 @@ private final class StreamingEngine: @unchecked Sendable {
         let id = active.id
         active.finished = true
         active.stream = nil
+        active.replay.removeAll()
+        active.buffered.removeAll()
         session = nil
+        activeDecoderKey = nil
         currentID = 0
         clearPending(id)
         emit(.finished(id: id, text: text))
@@ -318,7 +433,10 @@ private final class StreamingEngine: @unchecked Sendable {
         let id = active.id
         active.finished = true
         active.stream = nil
+        active.replay.removeAll()
+        active.buffered.removeAll()
         session = nil
+        activeDecoderKey = nil
         currentID = 0
         clearPending(id)
         emit(.failed(id: id, message: message))
@@ -439,31 +557,41 @@ private final class StreamingEngine: @unchecked Sendable {
     private func chooseLanguage(_ active: ActiveSession, _ language: Language, auto: Bool) throws {
         let pack = store.pack(for: language)
         guard pack.isReady else { throw DictationEngineError.packNotReady(language) }
-        let loadedDecoder = try loadDecoder(for: language, pack: pack)
+        let loadedDecoder = try loadDecoder(for: language, pack: pack, autoMode: active.config.detectAuto)
         let stream = try loadedDecoder.makeStream(language: language, context: active.config.context)
         active.chosenLanguage = language
         active.chosenAuto = auto
         active.stream = stream
-        emit(.language(id: active.id, code: language.code, auto: auto))
+        let switchable = active.config.detectAuto && active.config.orderedAuto.count > 1
+        emit(.language(id: active.id, code: language.code, auto: auto, switchable: switchable))
         let buffered = active.buffered
         active.buffered.removeAll()
         active.bufferedSamples = 0
         for chunk in buffered {
+            appendReplay(active, samples: chunk)
             processChunk(active, stream: stream, samples: chunk, allowPartial: !active.finishing)
         }
         if !active.finishing { maybeAutoFinish(active) }
     }
 
-    private func loadDecoder(for language: Language, pack: Pack) throws -> Decoder {
+    private func loadDecoder(for language: Language, pack: Pack, autoMode: Bool) throws -> Decoder {
         let key = pack.asrURL.path
-        if let decoder, decoderKey == key { return decoder }
+        let limit = maxCachedDecoders(forAuto: autoMode)
+        if let idx = decoders.firstIndex(where: { $0.key == key }) {
+            let entry = decoders.remove(at: idx)
+            decoders.append(entry)
+            activeDecoderKey = key
+            trimDecoders(maxCount: limit)
+            return entry.decoder
+        }
+        trimDecoders(maxCount: max(0, limit - 1))
         if engineGuard.isBlocked { throw DictationEngineError.blocked }
         try engineGuard.markLoading()
         do {
             let loaded = try Decoder(pack: pack)
             engineGuard.clearLoading()
-            decoder = loaded
-            decoderKey = key
+            decoders.append((key: key, decoder: loaded))
+            activeDecoderKey = key
             return loaded
         } catch {
             engineGuard.clearLoading()
@@ -478,16 +606,10 @@ private final class StreamingEngine: @unchecked Sendable {
         guard let update = try? stream.push(samples) else { return }
         let now = ProcessInfo.processInfo.systemUptime
         let changed = update.preview != active.lastPreview || update.committedLength != active.lastCommitted
-        if active.config.autoFinish && changed {
-            if update.preview != active.lastPreview || update.committedLength != active.lastCommitted {
-                active.lastPreview = update.preview
-                active.lastCommitted = update.committedLength
-                active.lastActivityAt = now
-                if !update.preview.isEmpty || update.committedLength > 0 { active.sawSpeech = true }
-            }
-        } else if changed {
+        if changed {
             active.lastPreview = update.preview
             active.lastCommitted = update.committedLength
+            if active.config.autoFinish { active.lastActivityAt = now }
             if !update.preview.isEmpty || update.committedLength > 0 { active.sawSpeech = true }
         }
         guard allowPartial else { return }
@@ -503,7 +625,7 @@ private final class StreamingEngine: @unchecked Sendable {
     }
 
     private func maybeAutoFinish(_ active: ActiveSession) {
-        guard active.config.autoFinish, !active.finishing, active.sawSpeech,
+        guard active.config.autoFinish, !active.finishing, !active.holding, active.sawSpeech,
               let stream = active.stream else { return }
         let now = ProcessInfo.processInfo.systemUptime
         guard now - active.lastActivityAt >= DictationConstants.autoFinishSeconds else { return }
@@ -589,7 +711,7 @@ final class DictationController {
 
     /// Start microphone capture + streaming decode. Returns false and reports an error if prerequisites fail.
     @discardableResult
-    func start() -> Bool {
+    func start(holding: Bool = false) -> Bool {
         guard phase == .idle else { return false }
         guard preferences.enabled else { return false }
         if let error = startPreconditionError() {
@@ -608,7 +730,7 @@ final class DictationController {
         activeLanguage = config.fixedLanguage
         activeAuto = config.detectAuto
         setPhase(.listening)
-        engine.begin(id: id, config: config)
+        engine.begin(id: id, config: config, holding: holding)
         let engine = self.engine
         activeSource = source
         do {
@@ -679,6 +801,16 @@ final class DictationController {
         log?("dictation cancelled")
     }
 
+    func setHolding(_ holding: Bool) {
+        guard phase == .listening else { return }
+        engine.setHolding(id: generation, holding: holding)
+    }
+
+    func switchLanguage() {
+        guard phase == .listening, activeAuto else { return }
+        engine.switchLanguage(id: generation)
+    }
+
     func unloadModels() {
         if phase != .idle { cancel() }
         cancelRecordingLimit()
@@ -731,13 +863,13 @@ final class DictationController {
         case .partial(let id, let preview, let committedLength):
             guard id == generation else { return }
             delegate?.dictationDidUpdatePartial(self, preview: preview, committedLength: committedLength)
-        case .language(let id, let code, let auto):
+        case .language(let id, let code, let auto, let switchable):
             guard id == generation else { return }
             if let language = Language.byCode(code) {
                 activeLanguage = language
                 activeAuto = auto
                 log?("language=\(language.code) auto=\(auto)")
-                delegate?.dictationDidChooseLanguage(self, language: language, auto: auto)
+                delegate?.dictationDidChooseLanguage(self, language: language, auto: auto, switchable: switchable)
             }
         case .finished(let id, let text):
             guard id == generation else { return }
@@ -788,9 +920,11 @@ final class DictationController {
         idleUnloadTimer?.invalidate()
         let override = ProcessInfo.processInfo.environment["TINYFLOW_IDLE_UNLOAD_SECONDS"].flatMap(Double.init)
         let interval = override.flatMap { $0 > 0 ? $0 : nil } ?? DictationConstants.idleUnloadSeconds
-        idleUnloadTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] _ in
+        let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in
             Task { @MainActor in self?.unloadModels() }
         }
+        RunLoop.main.add(timer, forMode: .common)
+        idleUnloadTimer = timer
     }
 
     private func cancelIdleUnloadTimer() {

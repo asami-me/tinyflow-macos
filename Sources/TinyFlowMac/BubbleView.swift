@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Custom non-activating bubble surface: idle circle and expanded recording pill (✕ / level bars / ✓).
+// Floating non-activating bubble surface matching TinyFlow mobile:
+// idle dark squircle + waveform; hands-free capsule trio (× / meter / ✓); hold-to-talk capsule.
 
 import AppKit
 import Foundation
@@ -7,13 +8,14 @@ import Foundation
 enum BubbleViewState: Equatable {
     case idle
     case recording
+    case holding
     case processing
 }
 
 @MainActor
 protocol BubbleViewDelegate: AnyObject {
-    func bubbleViewPressBegan(_ view: BubbleView)
-    func bubbleViewTapReleased(_ view: BubbleView)
+    func bubbleViewTapped(_ view: BubbleView)
+    func bubbleViewHoldBegan(_ view: BubbleView)
     func bubbleViewHoldReleased(_ view: BubbleView)
     func bubbleViewCancelPressed(_ view: BubbleView)
     func bubbleViewConfirmPressed(_ view: BubbleView)
@@ -29,29 +31,40 @@ final class BubbleView: NSView {
     var mode: BubbleViewState = .idle {
         didSet {
             guard mode != oldValue else { return }
+            if mode == .idle {
+                samples = [Float](repeating: 0, count: 11)
+            }
             updateSpinner()
             needsDisplay = true
         }
     }
 
     var level: Float = 0 {
-        didSet { if mode == .recording { needsDisplay = true } }
+        didSet {
+            guard mode == .recording || mode == .holding else { return }
+            samples.removeFirst()
+            samples.append(level)
+            needsDisplay = true
+        }
     }
 
     private enum Tracking {
         case none
         case idlePress
+        case holdActive
         case expandedDrag
         case cancelButton
         case confirmButton
     }
 
     private var tracking: Tracking = .none
-    private var pressStartedAt: TimeInterval = 0
-    private var pressEventTime: TimeInterval = 0
     private var mouseDownPoint: NSPoint = .zero
     private var lastScreenPoint: NSPoint = .zero
     private var isDragging = false
+    private var holdTimer: Timer?
+    private var hoveredButton: Tracking = .none
+    private var trackingArea: NSTrackingArea?
+    private var samples = [Float](repeating: 0, count: 11)
     private let spinner = NSProgressIndicator()
 
     override var isOpaque: Bool { false }
@@ -73,17 +86,37 @@ final class BubbleView: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    private let buttonSize: CGFloat = 44
+    private let capsuleGap: CGFloat = 6
+
     private var cancelRect: NSRect {
-        NSRect(x: 9, y: 9, width: 36, height: 36)
+        NSRect(x: 4, y: (bounds.height - buttonSize) / 2, width: buttonSize, height: buttonSize)
     }
 
     private var confirmRect: NSRect {
-        NSRect(x: bounds.width - 45, y: 9, width: 36, height: 36)
+        NSRect(x: bounds.width - buttonSize - 4, y: (bounds.height - buttonSize) / 2,
+               width: buttonSize, height: buttonSize)
+    }
+
+    private var meterCapsuleRect: NSRect {
+        switch mode {
+        case .holding:
+            return bounds.insetBy(dx: 4, dy: (bounds.height - buttonSize) / 2)
+        case .processing:
+            let x = cancelRect.maxX + capsuleGap
+            return NSRect(x: x, y: (bounds.height - buttonSize) / 2,
+                          width: max(44, bounds.width - x - 4), height: buttonSize)
+        default:
+            let x = cancelRect.maxX + capsuleGap
+            return NSRect(x: x, y: (bounds.height - buttonSize) / 2,
+                          width: max(44, confirmRect.minX - capsuleGap - x), height: buttonSize)
+        }
     }
 
     private func updateSpinner() {
         if mode == .processing {
-            spinner.frame = NSRect(x: (bounds.width - 16) / 2, y: (bounds.height - 16) / 2, width: 16, height: 16)
+            let capsule = meterCapsuleRect
+            spinner.frame = NSRect(x: capsule.midX - 8, y: capsule.midY - 8, width: 16, height: 16)
             spinner.isHidden = false
             spinner.startAnimation(nil)
         } else {
@@ -95,16 +128,58 @@ final class BubbleView: NSView {
     override func layout() {
         super.layout()
         if mode == .processing {
-            spinner.frame = NSRect(x: (bounds.width - 16) / 2, y: (bounds.height - 16) / 2, width: 16, height: 16)
+            let capsule = meterCapsuleRect
+            spinner.frame = NSRect(x: capsule.midX - 8, y: capsule.midY - 8, width: 16, height: 16)
         }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil)
+        addTrackingArea(area)
+        trackingArea = area
     }
 
     override func resetCursorRects() {
         super.resetCursorRects()
-        guard mode != .idle else { return }
-        addCursorRect(cancelRect, cursor: .pointingHand)
-        if mode == .recording {
+        switch mode {
+        case .idle:
+            addCursorRect(bounds, cursor: .pointingHand)
+        case .recording:
+            addCursorRect(cancelRect, cursor: .pointingHand)
             addCursorRect(confirmRect, cursor: .pointingHand)
+        case .processing:
+            addCursorRect(cancelRect, cursor: .pointingHand)
+        case .holding:
+            break
+        }
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        let next: Tracking
+        if mode == .recording || mode == .processing, cancelRect.contains(pt) {
+            next = .cancelButton
+        } else if mode == .recording, confirmRect.contains(pt) {
+            next = .confirmButton
+        } else {
+            next = .none
+        }
+        if next != hoveredButton {
+            hoveredButton = next
+            needsDisplay = true
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if hoveredButton != .none {
+            hoveredButton = .none
+            needsDisplay = true
         }
     }
 
@@ -112,82 +187,96 @@ final class BubbleView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        let rect = bounds.insetBy(dx: 1, dy: 1)
-        let shape = NSBezierPath(roundedRect: rect, xRadius: rect.height / 2, yRadius: rect.height / 2)
-        NSColor(calibratedWhite: 0.10, alpha: 0.90).setFill()
-        shape.fill()
-        NSColor(calibratedWhite: 1, alpha: 0.24).setStroke()
-        shape.lineWidth = 1
-        shape.stroke()
+        switch mode {
+        case .idle:
+            let rect = bounds.insetBy(dx: 2, dy: 2)
+            let radius = rect.height * 0.28
+            let squircle = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+            TFColor.bubbleSurface.setFill()
+            squircle.fill()
+            TFColor.bubbleEdge.setStroke()
+            squircle.lineWidth = 1
+            squircle.stroke()
+            TFWaveMarkView.drawMark(in: rect.insetBy(dx: 11, dy: 11), color: TFColor.paper)
 
-        if mode == .idle {
-            drawWaveform(in: bounds, level: nil)
-            return
-        }
+        case .recording:
+            drawCapsule(cancelRect, highlighted: tracking == .cancelButton || hoveredButton == .cancelButton)
+            drawCancelIcon(in: cancelRect)
+            drawCapsule(meterCapsuleRect, highlighted: false)
+            drawLevelBars(in: meterCapsuleRect.insetBy(dx: 14, dy: 10), count: 9, accentActive: true)
+            drawCapsule(confirmRect, highlighted: tracking == .confirmButton || hoveredButton == .confirmButton, limeRing: hoveredButton == .confirmButton)
+            drawConfirmIcon(in: confirmRect)
 
-        drawCancelButton(highlighted: tracking == .cancelButton)
-        if mode == .recording {
-            drawConfirmButton(highlighted: tracking == .confirmButton)
-            let left = cancelRect.maxX + 10
-            let right = confirmRect.minX - 10
-            let region = NSRect(x: left, y: 8, width: max(0, right - left), height: bounds.height - 16)
-            drawWaveform(in: region, level: CGFloat(level))
-        }
-    }
+        case .holding:
+            let capsule = meterCapsuleRect
+            drawCapsule(capsule, highlighted: false, limeRing: true)
+            let dotSize: CGFloat = 10
+            let dotRect = NSRect(x: capsule.maxX - 18 - dotSize / 2, y: capsule.midY - dotSize / 2,
+                                 width: dotSize, height: dotSize)
+            TFColor.lime.setFill()
+            NSBezierPath(ovalIn: dotRect).fill()
+            let meterArea = NSRect(x: capsule.minX + 14, y: capsule.minY + 10,
+                                   width: max(20, dotRect.minX - capsule.minX - 24),
+                                   height: capsule.height - 20)
+            drawLevelBars(in: meterArea, count: 11, accentActive: true)
 
-    private func drawWaveform(in rect: NSRect, level: CGFloat?) {
-        let factors: [CGFloat] = [0.34, 0.62, 0.92, 0.62, 0.34]
-        let barWidth: CGFloat = rect.width > 80 ? 4 : 3.4
-        let gap: CGFloat = rect.width > 80 ? 5.5 : 4.4
-        let total = CGFloat(factors.count) * barWidth + CGFloat(factors.count - 1) * gap
-        let startX = rect.midX - total / 2
-        let maxHeight = rect.height * (rect.width > 80 ? 0.78 : 0.42)
-        for (index, factor) in factors.enumerated() {
-            let amplitude: CGFloat
-            if let level {
-                // Keep bars visible as quiet dots/bars while recording; react to voice level.
-                let boosted = min(1, max(0.14, level * 1.6))
-                let centred = factor * boosted
-                amplitude = max(3, maxHeight * centred * 0.75)
-            } else {
-                amplitude = maxHeight * factor
-            }
-            let x = startX + CGFloat(index) * (barWidth + gap)
-            let barRect = NSRect(x: x, y: rect.midY - amplitude / 2, width: barWidth, height: amplitude)
-            NSColor.white.withAlphaComponent(0.95).setFill()
-            NSBezierPath(roundedRect: barRect, xRadius: barWidth / 2, yRadius: barWidth / 2).fill()
+        case .processing:
+            drawCapsule(cancelRect, highlighted: tracking == .cancelButton || hoveredButton == .cancelButton)
+            drawCancelIcon(in: cancelRect)
+            drawCapsule(meterCapsuleRect, highlighted: false)
         }
     }
 
-    private func drawCancelButton(highlighted: Bool) {
-        let circle = NSBezierPath(ovalIn: cancelRect)
-        NSColor(calibratedWhite: 1, alpha: highlighted ? 0.26 : 0.12).setFill()
-        circle.fill()
-        let inset: CGFloat = 11.5
-        let xRect = cancelRect.insetBy(dx: inset, dy: inset)
+    private func drawCapsule(_ rect: NSRect, highlighted: Bool, limeRing: Bool = false) {
+        let path = NSBezierPath(roundedRect: rect, xRadius: rect.height / 2, yRadius: rect.height / 2)
+        let fill = highlighted
+            ? NSColor(srgbRed: 0x2A / 255.0, green: 0x2B / 255.0, blue: 0x28 / 255.0, alpha: 0.96)
+            : TFColor.bubbleSurface
+        fill.setFill()
+        path.fill()
+        let border = limeRing ? TFColor.lime.withAlphaComponent(0.75) : TFColor.bubbleEdge
+        border.setStroke()
+        path.lineWidth = limeRing ? 1.25 : 1
+        path.stroke()
+    }
+
+    private func drawLevelBars(in rect: NSRect, count: Int, accentActive: Bool) {
+        guard count > 0, rect.width > 8 else { return }
+        let barW: CGFloat = 3.0
+        let step = rect.width / CGFloat(count)
+        let slice = Array(samples.suffix(count))
+        for i in 0..<count {
+            let val = i < slice.count ? CGFloat(slice[i]) : 0
+            let h = max(3.0, min(rect.height, 3.0 + val * (rect.height - 3.0)))
+            let x = rect.minX + (CGFloat(i) + 0.5) * step - barW / 2
+            let bar = NSRect(x: x, y: rect.midY - h / 2, width: barW, height: h)
+            let color = (accentActive && val > 0.25) ? TFColor.lime : TFColor.paper.withAlphaComponent(0.92)
+            color.setFill()
+            NSBezierPath(roundedRect: bar, xRadius: barW / 2, yRadius: barW / 2).fill()
+        }
+    }
+
+    private func drawCancelIcon(in rect: NSRect) {
+        let box = rect.insetBy(dx: 16, dy: 16)
         let path = NSBezierPath()
-        path.move(to: NSPoint(x: xRect.minX, y: xRect.minY))
-        path.line(to: NSPoint(x: xRect.maxX, y: xRect.maxY))
-        path.move(to: NSPoint(x: xRect.minX, y: xRect.maxY))
-        path.line(to: NSPoint(x: xRect.maxX, y: xRect.minY))
-        NSColor.white.withAlphaComponent(0.95).setStroke()
-        path.lineWidth = 2
+        path.move(to: NSPoint(x: box.minX, y: box.minY))
+        path.line(to: NSPoint(x: box.maxX, y: box.maxY))
+        path.move(to: NSPoint(x: box.minX, y: box.maxY))
+        path.line(to: NSPoint(x: box.maxX, y: box.minY))
+        TFColor.paper.setStroke()
+        path.lineWidth = 2.0
         path.lineCapStyle = .round
         path.stroke()
     }
 
-    private func drawConfirmButton(highlighted: Bool) {
-        let circle = NSBezierPath(ovalIn: confirmRect)
-        let color = NSColor(calibratedRed: 0.10, green: 0.64, blue: 0.58, alpha: highlighted ? 1.0 : 0.88)
-        color.setFill()
-        circle.fill()
+    private func drawConfirmIcon(in rect: NSRect) {
+        let box = rect.insetBy(dx: 14.5, dy: 15.5)
         let check = NSBezierPath()
-        let box = confirmRect.insetBy(dx: 11.5, dy: 12.5)
-        check.move(to: NSPoint(x: box.minX, y: box.midY - 1))
+        check.move(to: NSPoint(x: box.minX, y: box.midY - 0.5))
         check.line(to: NSPoint(x: box.minX + box.width * 0.36, y: box.minY))
         check.line(to: NSPoint(x: box.maxX, y: box.maxY))
-        NSColor.white.setStroke()
-        check.lineWidth = 2.2
+        TFColor.lime.setStroke()
+        check.lineWidth = 2.3
         check.lineCapStyle = .round
         check.lineJoinStyle = .round
         check.stroke()
@@ -195,17 +284,26 @@ final class BubbleView: NSView {
 
     // MARK: Mouse tracking
 
+    private func cancelHoldTimer() {
+        holdTimer?.invalidate()
+        holdTimer = nil
+    }
+
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         switch mode {
         case .idle:
             tracking = .idlePress
-            pressStartedAt = ProcessInfo.processInfo.systemUptime
-            pressEventTime = event.timestamp
             mouseDownPoint = point
             lastScreenPoint = NSEvent.mouseLocation
             isDragging = false
-            delegate?.bubbleViewPressBegan(self)
+            cancelHoldTimer()
+            let timer = Timer(timeInterval: 0.17, repeats: false) { [weak self] _ in
+                Task { @MainActor in self?.holdTimerFired() }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            holdTimer = timer
+
         case .recording:
             if cancelRect.contains(point) {
                 tracking = .cancelButton
@@ -217,6 +315,10 @@ final class BubbleView: NSView {
                 tracking = .expandedDrag
                 lastScreenPoint = NSEvent.mouseLocation
             }
+
+        case .holding:
+            tracking = .holdActive
+
         case .processing:
             if cancelRect.contains(point) {
                 tracking = .cancelButton
@@ -228,11 +330,19 @@ final class BubbleView: NSView {
         }
     }
 
+    private func holdTimerFired() {
+        holdTimer = nil
+        guard tracking == .idlePress, !isDragging, mode == .idle else { return }
+        tracking = .holdActive
+        delegate?.bubbleViewHoldBegan(self)
+    }
+
     override func mouseDragged(with event: NSEvent) {
         switch tracking {
         case .idlePress:
             let point = convert(event.locationInWindow, from: nil)
             if !isDragging && hypot(point.x - mouseDownPoint.x, point.y - mouseDownPoint.y) > 6 {
+                cancelHoldTimer()
                 isDragging = true
                 delegate?.bubbleViewDragBegan(self)
             }
@@ -245,6 +355,7 @@ final class BubbleView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        cancelHoldTimer()
         let current = tracking
         tracking = .none
         needsDisplay = true
@@ -255,13 +366,10 @@ final class BubbleView: NSView {
                 isDragging = false
                 delegate?.bubbleViewDragEnded(self)
             } else {
-                let held = event.timestamp - pressEventTime
-                if held >= 0.17 {
-                    delegate?.bubbleViewHoldReleased(self)
-                } else {
-                    delegate?.bubbleViewTapReleased(self)
-                }
+                delegate?.bubbleViewTapped(self)
             }
+        case .holdActive:
+            delegate?.bubbleViewHoldReleased(self)
         case .cancelButton:
             if cancelRect.contains(point) { delegate?.bubbleViewCancelPressed(self) }
         case .confirmButton:

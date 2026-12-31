@@ -1,83 +1,126 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Voice settings: commands, fillers, auto-finish, context words and replacement rules.
+// Voice settings tab matching TinyFlow mobile: grouped Lime toggles, command sheet, context & replacements.
 
 import AppKit
 import TinyFlowCore
 
 @MainActor
 final class VoiceViewController: SectionViewController, NSTextFieldDelegate, NSTextViewDelegate {
-    private let commandsCheckbox = UI.checkbox("Spoken commands", target: nil, action: #selector(toggleChanged))
-    private let autoFinishCheckbox = UI.checkbox("Finish after long pause (6 s)", target: nil, action: #selector(toggleChanged))
-    private let fillersCheckbox = UI.checkbox("Remove fillers (English and Arabic only)", target: nil, action: #selector(toggleChanged))
-    private let terminalCheckbox = UI.checkbox("Terminal mode everywhere", target: nil, action: #selector(toggleChanged))
+    private let commandsSwitch = TFSwitch()
+    private let fillersSwitch = TFSwitch()
+    private let autoFinishSwitch = TFSwitch()
+    private let terminalSwitch = TFSwitch()
     private let contextField = NSTextField()
     private let rulesTextView = NSTextView()
 
     override func buildUI() {
-        let (root, stack) = UI.rootStackView()
-        view = root
+        let (scroll, stack) = UI.scrollableStackView(spacing: 14)
+        view = scroll
 
-        UI.addFullWidth(UI.sectionTitle("Voice"), to: stack)
-        UI.addFullWidth(UI.note("Defaults: manual ✓ finish, spoken commands on, filler removal on, long-pause auto-finish off. Settings stay on this Mac."), to: stack)
+        // 1. Voice toggles card.
+        let (toggleCard, toggleInner) = UI.card(cornerRadius: 18, padding: 16, spacing: 12)
+        for sw in [commandsSwitch, fillersSwitch, autoFinishSwitch, terminalSwitch] {
+            sw.target = self
+            sw.action = #selector(toggleChanged)
+        }
+        UI.addFullWidth(UI.toggleRow(
+            title: "Spoken commands",
+            detail: "Whole-utterance commands like “new line”, “delete that” and “press enter”. Delete/undo commands only touch text TinyFlow itself inserted.",
+            toggle: commandsSwitch), to: toggleInner)
+        UI.addFullWidth(UI.hairline(), to: toggleInner)
+        UI.addFullWidth(UI.toggleRow(
+            title: "Finish after long pause",
+            detail: "Off by default: tap ✓ when finished so thinking pauses never cut you off. When on, inserts after 6 seconds of silence.",
+            toggle: autoFinishSwitch), to: toggleInner)
+        UI.addFullWidth(UI.hairline(), to: toggleInner)
+        UI.addFullWidth(UI.toggleRow(
+            title: "Remove fillers",
+            detail: "Drops hesitation sounds (“um”, “uh”, “erm”, “اممم”) without rewording. English and Arabic only; ambiguous Arabic words stay untouched.",
+            toggle: fillersSwitch), to: toggleInner)
+        UI.addFullWidth(UI.hairline(), to: toggleInner)
+        UI.addFullWidth(UI.toggleRow(
+            title: "Terminal mode everywhere",
+            detail: "Known terminals (Terminal, iTerm2, Ghostty, Warp, Alacritty, kitty, WezTerm, Hyper) auto-detect and drop trailing punctuation. Turn on to apply everywhere.",
+            toggle: terminalSwitch), to: toggleInner)
+        UI.addFullWidth(toggleCard, to: stack)
 
-        commandsCheckbox.target = self
-        commandsCheckbox.action = #selector(toggleChanged)
-        UI.addFullWidth(commandsCheckbox, to: stack)
-        UI.addFullWidth(UI.note("Whole-utterance commands such as “new line”, “delete that”, “delete word” and “press enter”. Delete-that, delete-word and backspace only touch text TinyFlow itself inserted; “clear all”, cut and paste act on the field as spoken."), to: stack)
+        // 2. Voice commands cheat sheet card (matches Android Voice tab).
+        let (cmdCard, cmdInner) = UI.card(cornerRadius: 18, padding: 16, spacing: 8)
+        UI.addFullWidth(UI.sectionTitle("Voice commands"), to: cmdInner)
+        let rows: [(String, String)] = [
+            ("new line · new paragraph", "Insert line or paragraph break"),
+            ("delete that · delete word · backspace", "Remove TinyFlow-inserted text"),
+            ("clear all", "Clear the focused field"),
+            ("select all · copy · cut · paste", "Standard editor actions"),
+            ("press enter", "Send / submit or newline"),
+            ("period · comma · question mark · exclamation mark", "Insert punctuation"),
+        ]
+        for (idx, item) in rows.enumerated() {
+            if idx > 0 { UI.addFullWidth(UI.hairline(), to: cmdInner) }
+            let row = UI.horizontalStack(spacing: 12)
+            row.alignment = .top
+            let left = UI.label(item.0, size: 12.5, weight: .semibold, color: TFColor.textPrimary)
+            let right = UI.note(item.1)
+            row.addArrangedSubview(left)
+            row.addArrangedSubview(right)
+            left.widthAnchor.constraint(equalTo: row.widthAnchor, multiplier: 0.46).isActive = true
+            UI.addFullWidth(row, to: cmdInner)
+        }
+        UI.addFullWidth(UI.note("Use “literal …” to type command words verbatim."), to: cmdInner)
+        UI.addFullWidth(cmdCard, to: stack)
 
-        fillersCheckbox.target = self
-        fillersCheckbox.action = #selector(toggleChanged)
-        UI.addFullWidth(fillersCheckbox, to: stack)
-        UI.addFullWidth(UI.note("Conservative removal of hesitation sounds; ambiguous Arabic discourse words are left untouched."), to: stack)
-
-        terminalCheckbox.target = self
-        terminalCheckbox.action = #selector(toggleChanged)
-        UI.addFullWidth(terminalCheckbox, to: stack)
-        UI.addFullWidth(UI.note("Known terminal apps (Terminal, iTerm2, Ghostty, Warp, Alacritty, kitty, WezTerm, Hyper) are detected automatically and get lowercase text without trailing punctuation. Enable to force that cleanup in any app."), to: stack)
-
-        autoFinishCheckbox.target = self
-        autoFinishCheckbox.action = #selector(toggleChanged)
-        UI.addFullWidth(autoFinishCheckbox, to: stack)
-        UI.addFullWidth(UI.note("Wait 6 seconds without transcript changes, then finish automatically. Manual ✓ finish remains the default."), to: stack)
-
-        UI.addFullWidth(UI.divider(), to: stack)
-
-        UI.addFullWidth(UI.sectionTitle("Context words"), to: stack)
-        UI.addFullWidth(UI.note("Names, jargon and commands to bias recognition toward (e.g. git status, ssh, hostnames)."), to: stack)
-        contextField.translatesAutoresizingMaskIntoConstraints = false
-        contextField.placeholderString = "Optional context words"
+        // 3. Context words card.
+        let (ctxCard, ctxInner) = UI.card(cornerRadius: 18, padding: 16, spacing: 8)
+        UI.addFullWidth(UI.sectionTitle("Context words"), to: ctxInner)
+        UI.addFullWidth(
+            UI.note("Words and names TinyASR should favour, separated by spaces or commas. Longer or rare words work best; add short misheard words as replacement rules instead."),
+            to: ctxInner)
+        contextField.isBordered = false
+        contextField.drawsBackground = false
+        contextField.focusRingType = .none
+        contextField.font = NSFont.systemFont(ofSize: 13)
+        contextField.textColor = TFColor.textPrimary
+        contextField.placeholderString = "git status, ssh, kubectl, my-server, TinyFlow"
         contextField.delegate = self
-        UI.addFullWidth(contextField, to: stack)
+        UI.addFullWidth(UI.roundedFieldContainer(for: contextField), to: ctxInner)
+        UI.addFullWidth(ctxCard, to: stack)
 
-        UI.addFullWidth(UI.sectionTitle("Replacement rules"), to: stack)
-        UI.addFullWidth(UI.note("One rule per line: phrase => replacement or re:pattern => replacement (regex, $1 groups). Applied before commands."), to: stack)
+        // 4. Replacement rules card.
+        let (repCard, repInner) = UI.card(cornerRadius: 18, padding: 16, spacing: 8)
+        UI.addFullWidth(UI.sectionTitle("Replacements"), to: repInner)
+        UI.addFullWidth(
+            UI.note("One rule per line: phrase => replacement. Prefix with re: for a regular expression ($1, $2 work). Applied before commands."),
+            to: repInner)
 
-        let scroll = NSScrollView()
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.borderType = .bezelBorder
+        let rulesScroll = NSScrollView()
+        rulesScroll.translatesAutoresizingMaskIntoConstraints = false
+        rulesScroll.hasVerticalScroller = true
+        rulesScroll.autohidesScrollers = true
+        rulesScroll.drawsBackground = false
+        rulesScroll.borderType = .noBorder
         rulesTextView.isRichText = false
         rulesTextView.allowsUndo = true
-        rulesTextView.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
-        rulesTextView.textContainerInset = NSSize(width: 6, height: 6)
+        rulesTextView.drawsBackground = false
+        rulesTextView.font = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
+        rulesTextView.textColor = TFColor.textPrimary
+        rulesTextView.insertionPointColor = TFColor.textPrimary
+        rulesTextView.textContainerInset = NSSize(width: 2, height: 2)
         rulesTextView.autoresizingMask = [.width]
         rulesTextView.isVerticallyResizable = true
         rulesTextView.isHorizontallyResizable = false
         rulesTextView.textContainer?.widthTracksTextView = true
         rulesTextView.delegate = self
-        scroll.documentView = rulesTextView
-        UI.addFullWidth(scroll, to: stack)
-        scroll.heightAnchor.constraint(equalToConstant: 150).isActive = true
-
-        UI.addFullWidth(UI.note("Examples: gonna => going to · re:\\b(um|uh)\\b\\s* => · get status => git status"), to: stack)
+        rulesScroll.documentView = rulesTextView
+        UI.addFullWidth(UI.roundedFieldContainer(for: rulesScroll, height: 118), to: repInner)
+        UI.addFullWidth(UI.note("Examples: get status => git status · gonna => going to · re:\\b(um|uh)\\b\\s* =>"), to: repInner)
+        UI.addFullWidth(repCard, to: stack)
     }
 
     override func reload() {
-        commandsCheckbox.state = model.preferences.commandsEnabled ? .on : .off
-        autoFinishCheckbox.state = model.preferences.autoFinish ? .on : .off
-        fillersCheckbox.state = model.preferences.removeFillers ? .on : .off
-        terminalCheckbox.state = model.preferences.terminalMode ? .on : .off
+        commandsSwitch.isOn = model.preferences.commandsEnabled
+        autoFinishSwitch.isOn = model.preferences.autoFinish
+        fillersSwitch.isOn = model.preferences.removeFillers
+        terminalSwitch.isOn = model.preferences.terminalMode
         if contextField.currentEditor() == nil {
             contextField.stringValue = model.preferences.contextWords
         }
@@ -87,10 +130,10 @@ final class VoiceViewController: SectionViewController, NSTextFieldDelegate, NST
     }
 
     @objc private func toggleChanged() {
-        model.preferences.commandsEnabled = commandsCheckbox.state == .on
-        model.preferences.autoFinish = autoFinishCheckbox.state == .on
-        model.preferences.removeFillers = fillersCheckbox.state == .on
-        model.preferences.terminalMode = terminalCheckbox.state == .on
+        model.preferences.commandsEnabled = commandsSwitch.isOn
+        model.preferences.autoFinish = autoFinishSwitch.isOn
+        model.preferences.removeFillers = fillersSwitch.isOn
+        model.preferences.terminalMode = terminalSwitch.isOn
         model.notify()
     }
 

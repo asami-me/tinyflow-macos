@@ -23,7 +23,15 @@ public enum ClipboardInserter {
         }
     }
 
-    private static func restore(_ snapshot: [SnapshotItem], to pasteboard: NSPasteboard) {
+    private static func restore(
+        _ snapshot: [SnapshotItem],
+        to pasteboard: NSPasteboard,
+        onlyIfChangeCount expectedChangeCount: Int? = nil
+    ) {
+        if let expectedChangeCount, pasteboard.changeCount != expectedChangeCount {
+            // Something else updated the clipboard while we were waiting; do not overwrite the user's copy.
+            return
+        }
         pasteboard.clearContents()
         guard !snapshot.isEmpty else { return }
         let items = snapshot.map { entry -> NSPasteboardItem in
@@ -44,12 +52,16 @@ public enum ClipboardInserter {
         keyDown.flags = .maskCommand
         keyUp.flags = .maskCommand
         keyDown.post(tap: .cghidEventTap)
-        usleep(20_000)
+        usleep(12_000)
         keyUp.post(tap: .cghidEventTap)
         return true
     }
 
-    public static func insert(text: String, settleMilliseconds: UInt32 = 180) -> Bool {
+    public static func insert(
+        text: String,
+        settleMilliseconds: UInt32 = 180,
+        restoreSynchronously: Bool = false
+    ) -> Bool {
         let pasteboard = NSPasteboard.general
         let saved = snapshot(pasteboard)
         let item = NSPasteboardItem()
@@ -58,12 +70,20 @@ public enum ClipboardInserter {
         item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
         pasteboard.clearContents()
         let wrote = pasteboard.writeObjects([item])
+        let writtenChangeCount = pasteboard.changeCount
         guard wrote, postCommandV() else {
-            restore(saved, to: pasteboard)
+            restore(saved, to: pasteboard, onlyIfChangeCount: writtenChangeCount)
             return false
         }
-        usleep(settleMilliseconds * 1_000)
-        restore(saved, to: pasteboard)
+        if restoreSynchronously {
+            usleep(settleMilliseconds * 1_000)
+            restore(saved, to: pasteboard, onlyIfChangeCount: writtenChangeCount)
+        } else {
+            let delay = DispatchTimeInterval.milliseconds(Int(settleMilliseconds))
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                restore(saved, to: pasteboard, onlyIfChangeCount: writtenChangeCount)
+            }
+        }
         return true
     }
 }

@@ -183,6 +183,22 @@ public enum AccessibilityBridge {
         _ = AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
     }
 
+    /// Non-blocking variant of `captureTarget(retries:)` for main-actor UI callers.
+    public static func captureTargetAsync(retries: Int = 3) async -> Result<CapturedTarget, TargetCaptureError> {
+        var remaining = max(0, retries)
+        while true {
+            let result = captureTargetOnce()
+            if case .failure(.noFocusedElement) = result, remaining > 0 {
+                remaining -= 1
+                requestManualAccessibility()
+                try? await Task.sleep(nanoseconds: 120_000_000)
+                if Task.isCancelled { return result }
+                continue
+            }
+            return result
+        }
+    }
+
     /// Capture the current focused editable target; fail closed on secure/non-text fields and missing AX trust.
     /// `retries` re-checks briefly when no focused element is reported (browser/Electron lazy AX setup).
     public static func captureTarget(retries: Int = 0) -> Result<CapturedTarget, TargetCaptureError> {
@@ -280,7 +296,11 @@ public enum Inserter {
     }
 
     /// Probe/menu action: inspect the current focus and insert with fail-closed policy.
-    public static func insert(_ text: String, mode: Mode = .automatic) -> InsertionOutcome {
+    public static func insert(
+        _ text: String,
+        mode: Mode = .automatic,
+        restoreSynchronously: Bool = false
+    ) -> InsertionOutcome {
         guard !text.isEmpty else {
             return InsertionOutcome(method: nil, rejectedReason: "empty text", targetDescription: "none")
         }
@@ -296,17 +316,24 @@ public enum Inserter {
         }
         let web = AccessibilityBridge.isWebContent(target.element)
         return insert(text, element: target.element, kind: target.kind,
-                      description: target.description, mode: mode, preferClipboard: web)
+                      description: target.description, mode: mode, preferClipboard: web,
+                      restoreSynchronously: restoreSynchronously)
     }
 
     /// Dictation path: insert into the exact target validated by the single-use target guard.
-    public static func insert(_ text: String, into target: CapturedTarget, mode: Mode = .automatic) -> InsertionOutcome {
+    public static func insert(
+        _ text: String,
+        into target: CapturedTarget,
+        mode: Mode = .automatic,
+        restoreSynchronously: Bool = false
+    ) -> InsertionOutcome {
         guard !text.isEmpty else {
             return InsertionOutcome(method: nil, rejectedReason: "empty text", targetDescription: "none")
         }
         return insert(text, element: target.element, kind: target.kind,
                       description: target.description, mode: mode,
-                      preferClipboard: target.isWebContent)
+                      preferClipboard: target.isWebContent,
+                      restoreSynchronously: restoreSynchronously)
     }
 
     private static func insert(
@@ -315,7 +342,8 @@ public enum Inserter {
         kind: InsertionTargetKind,
         description: String,
         mode: Mode,
-        preferClipboard: Bool
+        preferClipboard: Bool,
+        restoreSynchronously: Bool
     ) -> InsertionOutcome {
         switch kind {
         case .secure:
@@ -334,7 +362,7 @@ public enum Inserter {
                 }
                 // AX is unreliable inside web content, or failed on a verified editable field:
                 // fall back to clipboard + ⌘V (pasteboard is snapshotted and restored).
-                if ClipboardInserter.insert(text: text) {
+                if ClipboardInserter.insert(text: text, restoreSynchronously: restoreSynchronously) {
                     return InsertionOutcome(
                         method: .clipboard,
                         rejectedReason: preferClipboard
@@ -346,7 +374,7 @@ public enum Inserter {
                     method: nil, rejectedReason: "AX insertion and clipboard fallback both failed",
                     targetDescription: description)
             } else {
-                if ClipboardInserter.insert(text: text) {
+                if ClipboardInserter.insert(text: text, restoreSynchronously: restoreSynchronously) {
                     return InsertionOutcome(
                         method: .clipboard, rejectedReason: nil, targetDescription: description)
                 }

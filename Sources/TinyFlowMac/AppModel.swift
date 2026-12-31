@@ -69,8 +69,12 @@ final class AppModel {
             return
         }
         let pasteboard = NSPasteboard.general
+        let item = NSPasteboardItem()
+        item.setString(text, forType: .string)
+        // ConcealedType tells clipboard history managers not to persist sensitive dictation text.
+        item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
         pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
+        pasteboard.writeObjects([item])
     }
 
     private func scheduleExpiryTimer() {
@@ -80,9 +84,11 @@ final class AppModel {
             return
         }
         guard expiryTimer == nil else { return }
-        expiryTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tickExpiry() }
         }
+        RunLoop.main.add(timer, forMode: .common)
+        expiryTimer = timer
     }
 
     private func tickExpiry() {

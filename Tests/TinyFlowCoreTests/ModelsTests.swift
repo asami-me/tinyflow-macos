@@ -39,6 +39,11 @@ final class ModelsTests: XCTestCase {
         XCTAssertEqual(Language.byCode("ku-Kurmanji")?.lidKey, "ku-kurmanji")
         XCTAssertEqual(Language.byCode("ku-Sorani")?.lidKey, "ku-sorani")
         XCTAssertEqual(Language.byCode("sr_latn")?.lidKey, "sr")
+        XCTAssertEqual(Language.en.badge, "EN")
+        XCTAssertEqual(Language.byCode("ar-EG")?.badge, "AR")
+        XCTAssertEqual(Language.byCode("ku-Kurmanji")?.badge, "KU-K")
+        XCTAssertEqual(Language.byCode("ku-Sorani")?.badge, "KU-S")
+        XCTAssertEqual(Language.byCode("zh-Hans")?.badge, "ZH")
         XCTAssertTrue(Language.byCode("en")!.matches("english"))
         XCTAssertTrue(Language.byCode("ar")!.matches("arab"))
     }

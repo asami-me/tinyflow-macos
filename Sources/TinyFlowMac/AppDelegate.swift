@@ -35,6 +35,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         let args = Array(CommandLine.arguments.dropFirst())
+        if let idx = args.firstIndex(of: "--appearance"), idx + 1 < args.count {
+            switch args[idx + 1].lowercased() {
+            case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+            case "light": NSApp.appearance = NSAppearance(named: .aqua)
+            default: break
+            }
+        }
         if let index = args.firstIndex(of: "--section"), index + 1 < args.count {
             switch args[index + 1].lowercased() {
             case "general": forcedSection = .general
@@ -60,6 +67,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(applicationActivated(_:)),
             name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(screenLockedOrSlept(_:)),
+            name: NSWorkspace.screensDidSleepNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(screenLockedOrSlept(_:)),
+            name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
         statusBar = StatusBarController(model: model, openWindow: { [weak self] section in
             self?.showWindow(section)
         }, log: Self.log)
@@ -93,6 +106,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    @objc private func screenLockedOrSlept(_ notification: Notification) {
+        bubbleController?.cancelDictation()
+        if model.activeLastDictation() != nil {
+            model.clearLastDictation()
+        }
+    }
+
     private func prepareElectronAccessibility(_ app: NSRunningApplication) {
         guard AccessibilityBridge.isElectron(app) else { return }
         let pid = app.processIdentifier
@@ -115,7 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func runProbe() {
         let mode: Inserter.Mode = probeArguments["mode"] == "clipboard" ? .clipboardOnly : .automatic
         let text = probeArguments["text"] ?? StatusBarController.proofText
-        let outcome = Inserter.insert(text, mode: mode)
+        let outcome = Inserter.insert(text, mode: mode, restoreSynchronously: true)
         let method = outcome.method?.rawValue ?? "rejected"
         if outcome.method == nil { model.setLastDictation(text) }
         let line = "PROBE_RESULT method=\(method) reason=\(outcome.rejectedReason ?? "-") target=\(outcome.targetDescription)"

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Language selection, verified pack import, auto-detect setup and pack manager.
+// Languages & Packs tab matching TinyFlow mobile's card styling and SHA-256 verified pack flow.
 
 import AppKit
 import TinyFlowCore
@@ -14,7 +14,7 @@ private enum VerificationState {
     var label: String {
         switch self {
         case .unchecked: return "Not verified"
-        case .verified: return "Verified"
+        case .verified: return "Verified ✓"
         case .mismatch: return "Mismatch"
         case .unknown: return "No checksum"
         }
@@ -23,21 +23,21 @@ private enum VerificationState {
 
 @MainActor
 final class LanguagesPacksViewController: SectionViewController, NSTableViewDataSource, NSTableViewDelegate {
-    private let selectedLanguageLabel = UI.label("", size: 13, weight: .semibold)
+    private let selectedLanguageLabel = UI.label("", size: 17, weight: .semibold)
     private let expectedPackLabel = UI.note("")
-    private let importButton = UI.button("Import Pack…", target: nil, action: #selector(importPack))
+    private let importButton = TFPillButton("Import Pack…", style: .primary, height: 32, horizontalPadding: 16)
     private let progressIndicator = NSProgressIndicator()
-    private let importStatusLabel = UI.note("No pack selected.")
+    private let importStatusLabel = UI.note("Download the pack in your browser, then import the .tzf.gz file here.")
 
-    private let autoCheckbox = UI.checkbox("Detect language automatically (TinyLID)", target: nil, action: #selector(autoChanged))
+    private let autoSwitch = TFSwitch()
     private let autoHintLabel = UI.note("")
-    private let autoStack = UI.verticalStack(spacing: 2)
+    private let autoStack = UI.verticalStack(spacing: 4)
     private var readyLanguages: [Language] = []
 
     private let packsTable = NSTableView()
-    private let verifyButton = UI.button("Verify", target: nil, action: #selector(verifySelected))
-    private let deleteButton = UI.button("Delete", target: nil, action: #selector(deleteSelected))
-    private let resetButton = UI.button("Reset Speech Engine", target: nil, action: #selector(resetEngine))
+    private let verifyButton = TFPillButton("Verify", style: .outline, height: 30, horizontalPadding: 14)
+    private let deleteButton = TFPillButton("Delete", style: .destructive, height: 30, horizontalPadding: 14)
+    private let resetButton = TFPillButton("Reset Speech Engine", style: .outline, height: 30, horizontalPadding: 14)
     private let packsStatusLabel = UI.note("")
     private var installedPacks: [InstalledPack] = []
     private var verification: [String: VerificationState] = [:]
@@ -45,21 +45,22 @@ final class LanguagesPacksViewController: SectionViewController, NSTableViewData
     private var languagePicker: LanguagePickerController?
 
     override func buildUI() {
-        let (root, stack) = UI.rootStackView()
-        view = root
+        let (scroll, stack) = UI.scrollableStackView(spacing: 14)
+        view = scroll
 
-        UI.addFullWidth(UI.sectionTitle("Languages & Packs"), to: stack)
-        UI.addFullWidth(UI.note("Language packs are downloaded in your browser at the pinned Hugging Face revision, then imported here. TinyFlow verifies exact size and SHA-256 before use; packs are never fetched by the app."), to: stack)
+        // 1. Selected language & import card.
+        let (langCard, langInner) = UI.card(cornerRadius: 18, padding: 16, spacing: 10)
+        let headerCol = UI.verticalStack(spacing: 2)
+        UI.addFullWidth(UI.note("Selected language"), to: headerCol)
+        UI.addFullWidth(selectedLanguageLabel, to: headerCol)
+        UI.addFullWidth(expectedPackLabel, to: headerCol)
+        let chooseButton = TFPillButton("Choose…", style: .outline, height: 32, horizontalPadding: 16,
+                                        target: self, action: #selector(chooseLanguage))
+        UI.addFullWidth(UI.leadingTrailingRow(leading: headerCol, trailing: chooseButton), to: langInner)
 
-        let languageRow = UI.horizontalStack()
-        languageRow.addArrangedSubview(UI.label("Language:", size: 13, weight: .semibold))
-        languageRow.addArrangedSubview(selectedLanguageLabel)
-        let chooseButton = UI.button("Choose…", target: self, action: #selector(chooseLanguage))
-        languageRow.addArrangedSubview(chooseButton)
-        stack.addArrangedSubview(languageRow)
-        UI.addFullWidth(expectedPackLabel, to: stack)
+        UI.addFullWidth(UI.hairline(), to: langInner)
 
-        let importRow = UI.horizontalStack()
+        let importRow = UI.horizontalStack(spacing: 10)
         importButton.target = self
         importButton.action = #selector(importPack)
         importRow.addArrangedSubview(importButton)
@@ -69,30 +70,33 @@ final class LanguagesPacksViewController: SectionViewController, NSTableViewData
         progressIndicator.isIndeterminate = true
         progressIndicator.isHidden = true
         importRow.addArrangedSubview(progressIndicator)
-        stack.addArrangedSubview(importRow)
-        UI.addFullWidth(importStatusLabel, to: stack)
+        langInner.addArrangedSubview(importRow)
+        UI.addFullWidth(importStatusLabel, to: langInner)
+        UI.addFullWidth(langCard, to: stack)
 
-        UI.addFullWidth(UI.divider(), to: stack)
-
-        UI.addFullWidth(UI.sectionTitle("Auto-detect language"), to: stack)
-        autoCheckbox.target = self
-        autoCheckbox.action = #selector(autoChanged)
-        UI.addFullWidth(autoCheckbox, to: stack)
-        UI.addFullWidth(autoHintLabel, to: stack)
+        // 2. Auto-detect card.
+        let (autoCard, autoInner) = UI.card(cornerRadius: 18, padding: 16, spacing: 10)
+        autoSwitch.target = self
+        autoSwitch.action = #selector(autoChanged)
+        let autoCol = UI.verticalStack(spacing: 2)
+        UI.addFullWidth(UI.sectionTitle("Auto-detect language"), to: autoCol)
+        UI.addFullWidth(autoHintLabel, to: autoCol)
+        UI.addFullWidth(UI.leadingTrailingRow(leading: autoCol, trailing: autoSwitch), to: autoInner)
 
         let autoScroll = NSScrollView()
         autoScroll.translatesAutoresizingMaskIntoConstraints = false
         autoScroll.hasVerticalScroller = true
         autoScroll.autohidesScrollers = true
-        autoScroll.borderType = .bezelBorder
-        let autoDocument = NSView()
+        autoScroll.drawsBackground = false
+        autoScroll.borderType = .noBorder
+        let autoDocument = TFFlippedView()
         autoDocument.translatesAutoresizingMaskIntoConstraints = false
         autoDocument.addSubview(autoStack)
         NSLayoutConstraint.activate([
-            autoStack.leadingAnchor.constraint(equalTo: autoDocument.leadingAnchor, constant: 8),
-            autoStack.trailingAnchor.constraint(equalTo: autoDocument.trailingAnchor, constant: -8),
-            autoStack.topAnchor.constraint(equalTo: autoDocument.topAnchor, constant: 6),
-            autoStack.bottomAnchor.constraint(equalTo: autoDocument.bottomAnchor, constant: -6),
+            autoStack.leadingAnchor.constraint(equalTo: autoDocument.leadingAnchor, constant: 2),
+            autoStack.trailingAnchor.constraint(equalTo: autoDocument.trailingAnchor, constant: -2),
+            autoStack.topAnchor.constraint(equalTo: autoDocument.topAnchor, constant: 2),
+            autoStack.bottomAnchor.constraint(equalTo: autoDocument.bottomAnchor, constant: -2),
         ])
         autoScroll.documentView = autoDocument
         NSLayoutConstraint.activate([
@@ -101,50 +105,55 @@ final class LanguagesPacksViewController: SectionViewController, NSTableViewData
             autoDocument.topAnchor.constraint(equalTo: autoScroll.contentView.topAnchor),
             autoDocument.widthAnchor.constraint(equalTo: autoScroll.contentView.widthAnchor),
         ])
-        UI.addFullWidth(autoScroll, to: stack)
-        autoScroll.heightAnchor.constraint(equalToConstant: 112).isActive = true
+        UI.addFullWidth(UI.roundedFieldContainer(for: autoScroll, height: 112), to: autoInner)
+        UI.addFullWidth(
+            UI.note("Up to 2 packs stay warm in memory for instant switching. Click EN ⇄ / AR ⇄ on the live caption while hands-free to flip mid-utterance."),
+            to: autoInner)
+        UI.addFullWidth(autoCard, to: stack)
 
-        UI.addFullWidth(UI.divider(), to: stack)
+        // 3. Installed packs card.
+        let (packsCard, packsInner) = UI.card(cornerRadius: 18, padding: 16, spacing: 10)
+        UI.addFullWidth(UI.sectionTitle("Installed packs"), to: packsInner)
 
-        UI.addFullWidth(UI.sectionTitle("Installed packs"), to: stack)
         let packsScroll = NSScrollView()
         packsScroll.translatesAutoresizingMaskIntoConstraints = false
         packsScroll.hasVerticalScroller = true
         packsScroll.autohidesScrollers = true
-        packsScroll.borderType = .bezelBorder
+        packsScroll.drawsBackground = false
+        packsScroll.borderType = .noBorder
 
         let packColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("pack"))
         packColumn.title = "Pack"
-        packColumn.width = 190
+        packColumn.width = 210
         let sizeColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("size"))
         sizeColumn.title = "Size"
-        sizeColumn.width = 80
+        sizeColumn.width = 85
         let statusColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("status"))
         statusColumn.title = "Checksum"
-        statusColumn.width = 150
+        statusColumn.width = 140
         packsTable.addTableColumn(packColumn)
         packsTable.addTableColumn(sizeColumn)
         packsTable.addTableColumn(statusColumn)
-        packsTable.rowHeight = 22
-        packsTable.usesAlternatingRowBackgroundColors = true
+        packsTable.rowHeight = 24
+        packsTable.backgroundColor = .clear
+        packsTable.usesAlternatingRowBackgroundColors = false
         packsTable.dataSource = self
         packsTable.delegate = self
         packsScroll.documentView = packsTable
-        UI.addFullWidth(packsScroll, to: stack)
-        packsScroll.heightAnchor.constraint(equalToConstant: 112).isActive = true
+        UI.addFullWidth(UI.roundedFieldContainer(for: packsScroll, height: 120), to: packsInner)
 
-        let packButtons = UI.horizontalStack()
+        let leftPackButtons = UI.horizontalStack(spacing: 8)
         verifyButton.target = self
         verifyButton.action = #selector(verifySelected)
         deleteButton.target = self
         deleteButton.action = #selector(deleteSelected)
         resetButton.target = self
         resetButton.action = #selector(resetEngine)
-        packButtons.addArrangedSubview(verifyButton)
-        packButtons.addArrangedSubview(deleteButton)
-        packButtons.addArrangedSubview(resetButton)
-        stack.addArrangedSubview(packButtons)
-        UI.addFullWidth(packsStatusLabel, to: stack)
+        leftPackButtons.addArrangedSubview(verifyButton)
+        leftPackButtons.addArrangedSubview(deleteButton)
+        UI.addFullWidth(UI.leadingTrailingRow(leading: leftPackButtons, trailing: resetButton), to: packsInner)
+        UI.addFullWidth(packsStatusLabel, to: packsInner)
+        UI.addFullWidth(packsCard, to: stack)
     }
 
     override func reload() {
@@ -153,16 +162,16 @@ final class LanguagesPacksViewController: SectionViewController, NSTableViewData
         let language = preferences.selectedLanguage
 
         selectedLanguageLabel.stringValue = "\(language.label) (\(language.code))"
-        expectedPackLabel.stringValue = "Selected language uses \(language.model.name).gz · installed packs: \(store.installedPacks().count)"
+        expectedPackLabel.stringValue = "Uses \(language.model.name).gz (\(UI.bytesString(language.model.bytes))) · installed packs: \(store.installedPacks().count)"
 
-        autoCheckbox.state = preferences.isAuto ? .on : .off
-        autoCheckbox.isEnabled = preferences.isAuto || preferences.canAuto()
+        autoSwitch.isOn = preferences.isAuto
+        autoSwitch.isEnabled = !isBusy && (preferences.isAuto || preferences.canAuto())
         if preferences.isAuto {
-            autoHintLabel.stringValue = "TinyLID picks among the checked languages from the start of the speech (up to 30 s)."
+            autoHintLabel.stringValue = "TinyLID picks among checked languages from the start of speech."
         } else if preferences.canAuto() {
-            autoHintLabel.stringValue = "Two or more distinct ready languages are checked below; enable to let TinyLID choose."
+            autoHintLabel.stringValue = "Ready — turn on to detect automatically between checked languages."
         } else {
-            autoHintLabel.stringValue = "Requires at least two ready packs with different languages checked below."
+            autoHintLabel.stringValue = "Check at least two distinct ready languages below to enable."
         }
 
         let selected = language
@@ -186,6 +195,7 @@ final class LanguagesPacksViewController: SectionViewController, NSTableViewData
                     checkboxWithTitle: "\(ready.label) (\(ready.code)) — \(ready.model.name)",
                     target: self, action: #selector(autoLanguageChanged(_:)))
                 checkbox.translatesAutoresizingMaskIntoConstraints = false
+                checkbox.font = NSFont.systemFont(ofSize: 12.5)
                 checkbox.tag = index
                 checkbox.state = checked.contains(ready.code) ? .on : .off
                 autoStack.addArrangedSubview(checkbox)
@@ -217,7 +227,7 @@ final class LanguagesPacksViewController: SectionViewController, NSTableViewData
         deleteButton.isEnabled = !isBusy && hasSelection
         resetButton.isEnabled = !isBusy
         importButton.isEnabled = !isBusy
-        autoCheckbox.isEnabled = !isBusy && (model.preferences.isAuto || model.preferences.canAuto())
+        autoSwitch.isEnabled = !isBusy && (model.preferences.isAuto || model.preferences.canAuto())
     }
 
     private func setBusy(_ busy: Bool) {
@@ -258,7 +268,7 @@ final class LanguagesPacksViewController: SectionViewController, NSTableViewData
     }
 
     @objc private func autoChanged() {
-        model.preferences.setAuto(autoCheckbox.state == .on)
+        model.preferences.setAuto(autoSwitch.isOn)
         model.notify()
         reload()
     }
@@ -409,12 +419,13 @@ final class LanguagesPacksViewController: SectionViewController, NSTableViewData
         let label = NSTextField(labelWithString: text)
         label.translatesAutoresizingMaskIntoConstraints = false
         label.lineBreakMode = .byTruncatingTail
-        label.font = NSFont.systemFont(ofSize: 12)
+        label.font = NSFont.systemFont(ofSize: 12.5)
+        label.textColor = .controlTextColor
         cell.addSubview(label)
         cell.textField = label
         NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4),
-            label.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4),
+            label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 6),
+            label.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -6),
             label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
         ])
         return cell
